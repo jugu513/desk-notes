@@ -166,7 +166,8 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <div class="row-actions wrap">
           <button class="btn btn-primary" id="backup-now">立即备份</button>
           <button class="btn" id="export-all">导出全部（zip）</button>
-          <button class="btn" id="import-all">导入（zip / md / 文件夹）</button>
+          <button class="btn" id="import-all">导入（zip / md）</button>
+          <button class="btn" id="import-folder">导入文件夹</button>
           <button class="btn" id="clear-backups">清理旧备份</button>
           <button class="btn" id="clear-cache">清理 WebView 缓存</button>
         </div>
@@ -368,9 +369,9 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       void api.exportNotes().then((p) => toast(`已导出：${p}`)).catch((err) => toast(String(err)));
       return;
     }
-    if (id === "import-all") {
+    if (id === "import-all" || id === "import-folder") {
       void (async () => {
-        const path = await api.pickImportPath();
+        const path = id === "import-folder" ? await api.pickImportFolder() : await api.pickImportPath();
         if (!path) return;
         try {
           const r = await api.importPath(path);
@@ -440,7 +441,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         if (!pw) return;
         try {
           settings = await api.setLock(true, pw);
-          toast("密码已更新");
+          toast("密码已更新，请用新密码解锁");
         } catch (err) {
           toast(String(err));
         }

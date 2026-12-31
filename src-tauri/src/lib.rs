@@ -195,18 +195,22 @@ pub fn run() {
 
             let backup_handle = handle.clone();
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(6));
-                let state = backup_handle.state::<AppState>();
-                let due = state.store.lock().map(|s| s.backup_due()).unwrap_or(false);
-                if due {
-                    let ok = state
-                        .store
-                        .lock()
-                        .map(|mut s| s.create_backup().is_ok())
-                        .unwrap_or(false);
-                    if ok {
-                        use tauri::Emitter;
-                        let _ = backup_handle.emit("data-changed", ());
+                let mut first = true;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(if first { 6 } else { 6 * 3600 }));
+                    first = false;
+                    let state = backup_handle.state::<AppState>();
+                    let due = state.store.lock().map(|s| s.backup_due()).unwrap_or(false);
+                    if due {
+                        let ok = state
+                            .store
+                            .lock()
+                            .map(|mut s| s.create_backup().is_ok())
+                            .unwrap_or(false);
+                        if ok {
+                            use tauri::Emitter;
+                            let _ = backup_handle.emit("data-changed", ());
+                        }
                     }
                 }
             });

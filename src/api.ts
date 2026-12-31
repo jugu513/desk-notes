@@ -80,7 +80,12 @@ export const api = {
   uninstallApp: (deleteData: boolean) => call<void>("uninstall_app", { deleteData }),
   async pickImportPath(): Promise<string | null> {
     if (!isTauri) return null;
-    const picked = await openDialog({ multiple: false, title: "导入便签（.md、文件夹或 .zip 备份）" });
+    const picked = await openDialog({ multiple: false, title: "导入便签（.md 或 .zip 备份）" });
+    return typeof picked === "string" ? picked : null;
+  },
+  async pickImportFolder(): Promise<string | null> {
+    if (!isTauri) return null;
+    const picked = await openDialog({ multiple: false, directory: true, title: "选择放有 .md 的文件夹" });
     return typeof picked === "string" ? picked : null;
   },
 };
