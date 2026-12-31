@@ -148,6 +148,9 @@ pub fn run() {
             commands::ai_organize_note,
             commands::ai_plan_note,
             commands::ai_apply_note,
+            commands::ai_quick_note,
+            commands::ai_history_list,
+            commands::ai_history_undo,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

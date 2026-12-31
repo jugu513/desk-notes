@@ -136,6 +136,7 @@ try {
   await note2.click('.note-menu [data-act="ai"]');
   await note2.waitForSelector(".ai-box");
   check((await note2.locator(".ai-box h3").textContent()) === "AI 智能增强", "AI 智能增强弹窗标题");
+  const beforeAi = await note2.inputValue(".editor");
   await note2.fill(".ai-input", "提取待办");
   await note2.click(".ai-generate");
   await note2.waitForSelector(".ai-plan-wrap:not(.hidden)");
@@ -148,6 +149,24 @@ try {
   await note2.waitForTimeout(350);
   const appended = await note2.inputValue(".editor");
   check(appended.includes("- [ ]"), "AI 智能增强确认执行后编辑器包含待办");
+  await note2.waitForSelector(".ai-hist-row");
+  check((await note2.locator(".ai-hist-row").count()) >= 1, "AI 执行后操作记录出现条目");
+  check(((await note2.locator(".ai-hist-row").first().textContent()) || "").includes("可撤回"), "操作记录显示可撤回");
+  await note2.click(".ai-hist-row .ai-undo");
+  await note2.waitForTimeout(400);
+  check((await note2.inputValue(".editor")) === beforeAi, "撤回后便签内容恢复");
+  check(((await note2.locator(".ai-hist-row").first().textContent()) || "").includes("已撤回"), "撤回后记录标记已撤回");
+
+  await note2.click(".ai-oneclick");
+  await note2.waitForTimeout(450);
+  const quickAiContent = await note2.inputValue(".editor");
+  check(quickAiContent !== beforeAi && quickAiContent.length > beforeAi.length, "一键智能整理追加内容");
+  check(((await note2.locator(".ai-result").textContent()) || "").includes("AI 判定"), "一键智能整理显示判定结果");
+  await note2.waitForSelector(".ai-hist-row .ai-undo");
+  check(((await note2.locator(".ai-hist-row").first().textContent()) || "").includes("一键智能整理"), "一键智能整理写入操作记录");
+  await note2.click(".ai-hist-row .ai-undo");
+  await note2.waitForTimeout(400);
+  check((await note2.inputValue(".editor")) === beforeAi, "一键智能整理可撤回");
   await note2.click('.ai-box [data-v="close"]');
   await note2.waitForTimeout(100);
   await note2.close();

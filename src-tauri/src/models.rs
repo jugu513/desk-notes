@@ -92,12 +92,60 @@ pub struct AiPlan {
     pub review: String,
     pub authorized: bool,
     pub rounds: u32,
+    /// 严格选项选择得到的选项代号（计划生成时为空）
+    #[serde(default)]
+    pub choice: String,
 }
 
 /// AI 智能增强确认执行后的结果消息。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AiApplyResult {
     pub messages: Vec<String>,
+    #[serde(default)]
+    pub history_id: String,
+}
+
+/// AI 智能增强的操作留痕：每次执行 / 一键智能整理写一条，可撤回。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct AiHistoryEntry {
+    #[serde(default)]
+    pub id: String,
+    /// 本地时间 %Y-%m-%d %H:%M:%S
+    #[serde(default)]
+    pub at: String,
+    #[serde(default)]
+    pub instruction: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub plan: String,
+    #[serde(default)]
+    pub review: String,
+    #[serde(default)]
+    pub authorized: bool,
+    #[serde(default)]
+    pub rounds: u32,
+    #[serde(default)]
+    pub choice: String,
+    #[serde(default)]
+    pub messages: Vec<String>,
+    #[serde(default)]
+    pub undoable: bool,
+    #[serde(default)]
+    pub undone: bool,
+    #[serde(default)]
+    pub undo_note: String,
+    /// 内部 JSON 字符串：撤回所需的便签快照
+    #[serde(default)]
+    pub undo_data: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct AiHistoryFile {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub entries: Vec<AiHistoryEntry>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

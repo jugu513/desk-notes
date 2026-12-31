@@ -231,6 +231,7 @@ pub struct Store {
     pub settings: Settings,
     pub meta: MetaFile,
     pub countdowns: CountdownFile,
+    pub ai_history: Vec<AiHistoryEntry>,
 }
 
 impl Store {
@@ -260,12 +261,14 @@ impl Store {
         let _ = fs::create_dir_all(data_dir.join("backups"));
         let meta: MetaFile = read_json(&data_dir.join("meta.json")).unwrap_or_default();
         let countdowns: CountdownFile = read_json(&data_dir.join("countdowns.json")).unwrap_or_default();
+        let ai_history: AiHistoryFile = read_json(&data_dir.join("ai-history.json")).unwrap_or_default();
         let mut store = Store {
             root_dir,
             data_dir,
             settings,
             meta,
             countdowns,
+            ai_history: ai_history.entries,
         };
         store.ensure_meta_for_files();
         store
@@ -386,6 +389,36 @@ impl Store {
 
     pub fn save_countdowns_file(&self) -> Result<(), String> {
         write_json(&self.data_dir.join("countdowns.json"), &self.countdowns)
+    }
+
+    pub fn save_ai_history_file(&self) -> Result<(), String> {
+        let file = AiHistoryFile {
+            version: 1,
+            entries: self.ai_history.clone(),
+        };
+        write_json(&self.data_dir.join("ai-history.json"), &file)
+    }
+
+    /// 操作留痕列表：新条目在最前，最多保留 100 条。
+    pub fn list_ai_history(&self) -> Vec<AiHistoryEntry> {
+        self.ai_history.clone()
+    }
+
+    pub fn add_ai_history(&mut self, entry: AiHistoryEntry) -> Result<(), String> {
+        self.ai_history.insert(0, entry);
+        self.ai_history.truncate(100);
+        self.save_ai_history_file()
+    }
+
+    pub fn mark_ai_history_undone(&mut self, id: &str, note: &str) -> Result<(), String> {
+        let entry = self
+            .ai_history
+            .iter_mut()
+            .find(|e| e.id == id)
+            .ok_or_else(|| "操作记录不存在".to_string())?;
+        entry.undone = true;
+        entry.undo_note = note.to_string();
+        self.save_ai_history_file()
     }
 
     pub fn note_path(&self, id: &str) -> PathBuf {
@@ -790,7 +823,7 @@ impl Store {
         if target != self.root_dir && !is_dir_empty(&target) {
             return Err("目标文件夹不是空的，请选一个空文件夹".into());
         }
-        for name in ["notes", "images", "backups", "meta.json", "countdowns.json"] {
+        for name in ["notes", "images", "backups", "meta.json", "countdowns.json", "ai-history.json"] {
             move_path(&self.data_dir.join(name), &target.join(name))?;
         }
         self.data_dir = target.clone();
@@ -890,6 +923,7 @@ impl Store {
             Self::zip_add_dir(&mut zw, "images", &self.images_dir())?;
             Self::zip_add_file(&mut zw, "meta.json", &self.data_dir.join("meta.json"))?;
             Self::zip_add_file(&mut zw, "countdowns.json", &self.data_dir.join("countdowns.json"))?;
+            Self::zip_add_file(&mut zw, "ai-history.json", &self.data_dir.join("ai-history.json"))?;
             // 备份里的设置不带 AI 密钥
             let mut masked = self.settings.clone();
             masked.ai.api_key.clear();
@@ -963,6 +997,7 @@ impl Store {
             Self::zip_add_dir(&mut zw, "images", &self.images_dir())?;
             Self::zip_add_file(&mut zw, "meta.json", &self.data_dir.join("meta.json"))?;
             Self::zip_add_file(&mut zw, "countdowns.json", &self.data_dir.join("countdowns.json"))?;
+            Self::zip_add_file(&mut zw, "ai-history.json", &self.data_dir.join("ai-history.json"))?;
             let manifest = serde_json::json!({
                 "app": "便签贴",
                 "version": 1,
@@ -1538,6 +1573,49 @@ mod tests {
             store.save_note(&dto.id, &format!("第{i}次")).unwrap();
         }
         assert!(store.list_history(&dto.id).len() <= 10);
+    }
+
+    #[test]
+    fn ai_history_persist_truncate_and_mark_undone() {
+        let (dir, mut store) = new_store();
+        assert!(store.list_ai_history().is_empty());
+        for i in 0..105 {
+            store
+                .add_ai_history(AiHistoryEntry {
+                    id: format!("h-{i}"),
+                    instruction: format!("指令{i}"),
+                    undoable: true,
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let list = store.list_ai_history();
+        assert_eq!(list.len(), 100);
+        assert_eq!(list[0].id, "h-104");
+        assert_eq!(list[99].id, "h-5");
+        store.mark_ai_history_undone("h-104", "已撤回").unwrap();
+        assert!(store.mark_ai_history_undone("h-不存在", "x").is_err());
+        let again = store.list_ai_history();
+        assert!(again[0].undone);
+        assert_eq!(again[0].undo_note, "已撤回");
+
+        // 重新加载能读回来
+        let reloaded = Store::load_at(dir.path().to_path_buf(), Some(dir.path().to_path_buf()));
+        let list = reloaded.list_ai_history();
+        assert_eq!(list.len(), 100);
+        assert!(list[0].undone);
+        assert_eq!(list[0].undo_note, "已撤回");
+
+        // 备份与导出 zip 都带 ai-history.json
+        let backup = store.create_backup().unwrap();
+        let file = std::fs::File::open(&backup).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        assert!(archive.by_name("ai-history.json").is_ok());
+        let export = dir.path().join("export-ai.zip");
+        store.export_zip(&export).unwrap();
+        let file = std::fs::File::open(&export).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        assert!(archive.by_name("ai-history.json").is_ok());
     }
 
     #[test]

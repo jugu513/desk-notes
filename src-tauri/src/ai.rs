@@ -194,19 +194,165 @@ fn parse_review(text: &str) -> ReviewVerdict {
     ReviewVerdict::Note(if first.is_empty() { "复核未通过".into() } else { first })
 }
 
-/// 按模式生成计划并复核：
-/// fast = 生成 1 轮直接授权；standard = 生成 + 1 轮复核；precise = 生成 + 最多 3 轮复核直到通过。
-pub fn plan_with<F>(ai: &AiSettings, system: &str, user: &str, call: F) -> Result<AiPlan, String>
+/// 选项选择的选项上限。
+const MAX_CHOOSE_OPTIONS: usize = 8;
+
+fn choose_max_attempts(mode: &str) -> u32 {
+    match mode {
+        "fast" => 2,
+        "precise" => 5,
+        _ => 3,
+    }
+}
+
+fn plan_gen_max_attempts(mode: &str) -> u32 {
+    match mode {
+        "fast" => 2,
+        "precise" => 4,
+        _ => 3,
+    }
+}
+
+/// 清理模型给出的选项：取首行，去围栏、空白、引号、标点。
+pub fn clean_choice(text: &str) -> String {
+    let first = text
+        .lines()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty() && !l.starts_with("```"))
+        .unwrap_or("");
+    let mut s = strip_md(first);
+    let is_quote = |c: char| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’' | '`' | '「' | '」' | '【' | '】');
+    let is_punct = |c: char| {
+        matches!(
+            c,
+            '。' | '.' | ',' | '，' | '、' | '!' | '！' | '?' | '？' | ':' | '：' | ';' | '；' | '-' | '—' | ' ' | '\t'
+        )
+    };
+    loop {
+        let next = s.trim_matches(is_quote).trim_matches(is_punct).to_string();
+        if next == s {
+            break;
+        }
+        s = next;
+    }
+    s.trim().to_string()
+}
+
+fn match_choice(cleaned: &str, options: &[(&str, &str)]) -> Option<String> {
+    if cleaned.is_empty() {
+        return None;
+    }
+    let low = cleaned.to_lowercase();
+    for (k, _) in options {
+        if low == k.trim().to_lowercase() {
+            return Some((*k).to_string());
+        }
+    }
+    for (k, d) in options {
+        if cleaned == d.trim() {
+            return Some((*k).to_string());
+        }
+    }
+    None
+}
+
+/// 严格选项选择：提示词要求只输出选项代号，不合法就追加要求继续轮询。
+/// 最多尝试次数按模式：fast=2、standard=3、precise=5；返回 (选项代号, 实际尝试次数)。
+pub fn choose_with<F>(ai: &AiSettings, question: &str, options: &[(&str, &str)], call: F) -> Result<(String, u32), String>
 where
     F: Fn(&str, &str) -> Result<String, String>,
 {
     if !ai.enabled {
         return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
     }
+    if options.is_empty() {
+        return Err("至少需要 1 个选项".into());
+    }
+    if options.len() > MAX_CHOOSE_OPTIONS {
+        return Err(format!("选项太多了，最多 {MAX_CHOOSE_OPTIONS} 个"));
+    }
+    for (k, _) in options {
+        if k.trim().is_empty() {
+            return Err("选项代号不能为空".into());
+        }
+    }
     let mode = valid_mode(&ai.mode);
-    let generated = call(system, user)?;
-    let mut plan = clean_plan(&generated);
-    let mut rounds: u32 = 1;
+    let max_attempts = choose_max_attempts(&mode);
+    let list = options
+        .iter()
+        .map(|(k, d)| format!("- {k}：{d}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let keys = options.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(" / ");
+    let system = format!(
+        "你是一个严格的选项判定助手。只能从给定选项里选一个，只输出选项代号本身，不要解释、标点或 Markdown。\n可选代号与说明：\n{list}"
+    );
+    for attempt in 1..=max_attempts {
+        let user = if attempt == 1 {
+            question.trim().to_string()
+        } else {
+            format!("{question}\n\n上次输出不合要求，只能输出以下代号之一：{keys}")
+        };
+        let resp = call(&system, &user)?;
+        let cleaned = clean_choice(&resp);
+        if let Some(key) = match_choice(&cleaned, options) {
+            return Ok((key, attempt));
+        }
+    }
+    Err(format!(
+        "AI 智能增强没有按要求输出选项（只能选：{keys}），请重试或换精准模式"
+    ))
+}
+
+/// 用真实 chat 调用 choose_with。
+pub fn run_choose(ai: &AiSettings, question: &str, options: &[(&str, &str)]) -> Result<(String, u32), String> {
+    choose_with(ai, question, options, |s, u| chat(ai, s, u))
+}
+
+/// 按模式生成计划并复核：
+/// 生成阶段用 validate 校验，不合法就把错误反馈继续轮询（fast=2 / standard=3 / precise=4）；
+/// fast = 直接授权；standard = 复核 1 轮；precise = 最多 3 轮复核直到通过。
+pub fn plan_with_validate<F, V>(ai: &AiSettings, system: &str, user: &str, validate: V, call: F) -> Result<AiPlan, String>
+where
+    F: Fn(&str, &str) -> Result<String, String>,
+    V: Fn(&str) -> Result<(), String>,
+{
+    if !ai.enabled {
+        return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
+    }
+    let mode = valid_mode(&ai.mode);
+    let max_gen = plan_gen_max_attempts(&mode);
+    let mut rounds: u32 = 0;
+    let mut plan = String::new();
+    let mut last_err = String::new();
+    let mut accepted = false;
+    for _ in 0..max_gen {
+        let ask = if rounds == 0 {
+            user.to_string()
+        } else {
+            format!("{user}\n\n上次输出不合要求：{last_err}。请重新输出只含合法操作的完整 DSL，不要解释，不要 Markdown 围栏。")
+        };
+        let generated = call(system, &ask)?;
+        rounds += 1;
+        let cleaned = clean_plan(&generated);
+        if cleaned.is_empty() {
+            last_err = "没有生成可执行的操作".to_string();
+            continue;
+        }
+        match validate(&cleaned) {
+            Ok(()) => {
+                plan = cleaned;
+                accepted = true;
+                break;
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    if !accepted {
+        return Err(format!(
+            "AI 智能增强没有生成合法的操作计划（{last_err}），请重试或换精准模式"
+        ));
+    }
     if mode == "fast" {
         return Ok(AiPlan {
             mode,
@@ -214,6 +360,7 @@ where
             review: "快速模式：直接生成，未做复核".into(),
             authorized: true,
             rounds,
+            choice: String::new(),
         });
     }
     let max_reviews: u32 = if mode == "precise" { 3 } else { 1 };
@@ -230,10 +377,16 @@ where
                 review = note;
                 break;
             }
-            ReviewVerdict::Corrected(next) => {
-                plan = next;
-                review = "复核修正了计划，尚未授权".into();
-            }
+            ReviewVerdict::Corrected(next) => match validate(&next) {
+                Ok(()) => {
+                    plan = next;
+                    review = "复核修正了计划，尚未授权".into();
+                }
+                Err(e) => {
+                    review = format!("复核修正后的计划不合要求（{e}），已保留原计划");
+                    break;
+                }
+            },
             ReviewVerdict::Note(note) => {
                 review = note;
                 break;
@@ -246,12 +399,31 @@ where
         review,
         authorized,
         rounds,
+        choice: String::new(),
     })
 }
 
+/// 保持原签名与行为：不做额外校验的计划生成。
+#[allow(dead_code)]
+pub fn plan_with<F>(ai: &AiSettings, system: &str, user: &str, call: F) -> Result<AiPlan, String>
+where
+    F: Fn(&str, &str) -> Result<String, String>,
+{
+    plan_with_validate(ai, system, user, |_| Ok(()), call)
+}
+
 /// 用真实 chat 调用 plan_with。
+#[allow(dead_code)]
 pub fn run_plan(ai: &AiSettings, system: &str, user: &str) -> Result<AiPlan, String> {
     plan_with(ai, system, user, |s, u| chat(ai, s, u))
+}
+
+/// 用真实 chat 调用 plan_with_validate，计划不合法时自动轮询重试。
+pub fn run_plan_checked<V>(ai: &AiSettings, system: &str, user: &str, validate: V) -> Result<AiPlan, String>
+where
+    V: Fn(&str) -> Result<(), String>,
+{
+    plan_with_validate(ai, system, user, validate, |s, u| chat(ai, s, u))
 }
 
 #[cfg(test)]
@@ -452,5 +624,224 @@ mod tests {
         let ai = ai_with_mode("fast");
         let err = plan_with(&ai, "s", "u", |_s, _u| Err("连不上 AI 智能增强服务".into())).unwrap_err();
         assert_eq!(err, "连不上 AI 智能增强服务");
+    }
+
+    fn choose_options() -> Vec<(&'static str, &'static str)> {
+        vec![("summary", "总结要点"), ("todos", "提取待办"), ("both", "要点+待办")]
+    }
+
+    #[test]
+    fn choose_with_accepts_valid_first_try() {
+        let ai = ai_with_mode("standard");
+        let calls = std::cell::RefCell::new(Vec::<String>::new());
+        let (key, attempts) = choose_with(&ai, "请选择", &choose_options(), |s, u| {
+            calls.borrow_mut().push(format!("{s}|{u}"));
+            Ok("summary".into())
+        })
+        .unwrap();
+        assert_eq!(key, "summary");
+        assert_eq!(attempts, 1);
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains("只能从给定选项里选一个"));
+        assert!(calls[0].contains("只输出选项代号本身"));
+        assert!(calls[0].contains("不要解释、标点或 Markdown"));
+        assert!(calls[0].contains("- summary：总结要点"));
+        assert!(calls[0].contains("- todos：提取待办"));
+    }
+
+    #[test]
+    fn choose_with_cleans_output_and_matches_description() {
+        let ai = ai_with_mode("fast");
+        // 围栏 + 引号 + 标点
+        let (key, _) = choose_with(&ai, "q", &choose_options(), |_s, _u| Ok("```\n\"TODOS\"。\n```".into())).unwrap();
+        assert_eq!(key, "todos");
+        // 大小写不敏感
+        let (key, _) = choose_with(&ai, "q", &choose_options(), |_s, _u| Ok("  Summary  ".into())).unwrap();
+        assert_eq!(key, "summary");
+        // 精确匹配中文说明并映射回代号
+        let (key, _) = choose_with(&ai, "q", &choose_options(), |_s, _u| Ok("提取待办".into())).unwrap();
+        assert_eq!(key, "todos");
+        let (key, _) = choose_with(&ai, "q", &choose_options(), |_s, _u| Ok("要点+待办".into())).unwrap();
+        assert_eq!(key, "both");
+    }
+
+    #[test]
+    fn choose_with_retries_on_invalid_output() {
+        let ai = ai_with_mode("standard");
+        let calls = std::cell::RefCell::new(Vec::<String>::new());
+        let (key, attempts) = choose_with(&ai, "请选择", &choose_options(), |_s, u| {
+            let n = calls.borrow().len();
+            calls.borrow_mut().push(u.to_string());
+            if n == 0 {
+                Ok("我觉得应该总结一下".into())
+            } else {
+                Ok("both".into())
+            }
+        })
+        .unwrap();
+        assert_eq!(key, "both");
+        assert_eq!(attempts, 2);
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 2);
+        assert!(!calls[0].contains("上次输出不合要求"));
+        assert!(calls[1].contains("上次输出不合要求，只能输出以下代号之一：summary / todos / both"));
+    }
+
+    #[test]
+    fn choose_with_attempt_limits_by_mode() {
+        for (mode, expected) in [("fast", 2u32), ("standard", 3), ("precise", 5)] {
+            let ai = ai_with_mode(mode);
+            let calls = std::cell::RefCell::new(0u32);
+            let err = choose_with(&ai, "q", &choose_options(), |_s, _u| {
+                *calls.borrow_mut() += 1;
+                Ok("不知道".into())
+            })
+            .unwrap_err();
+            assert_eq!(*calls.borrow(), expected, "模式 {mode}");
+            assert!(err.contains("没有按要求输出选项"), "{err}");
+            assert!(err.contains("只能选：summary / todos / both"), "{err}");
+            assert!(err.contains("换精准模式"), "{err}");
+        }
+    }
+
+    #[test]
+    fn choose_with_option_limits() {
+        let ai = ai_with_mode("standard");
+        assert!(choose_with(&ai, "q", &[], |_s, _u| Ok("x".into())).unwrap_err().contains("至少需要 1 个选项"));
+        let many: Vec<(&str, &str)> = vec![
+            ("a", "甲"),
+            ("b", "乙"),
+            ("c", "丙"),
+            ("d", "丁"),
+            ("e", "戊"),
+            ("f", "己"),
+            ("g", "庚"),
+            ("h", "辛"),
+            ("i", "壬"),
+        ];
+        let err = choose_with(&ai, "q", &many, |_s, _u| Ok("a".into())).unwrap_err();
+        assert!(err.contains("最多"), "{err}");
+        // 正好 8 个是允许的
+        let (key, _) = choose_with(&ai, "q", &many[..8], |_s, _u| Ok("h".into())).unwrap();
+        assert_eq!(key, "h");
+        let mut disabled = ai_with_mode("standard");
+        disabled.enabled = false;
+        let err = choose_with(&disabled, "q", &choose_options(), |_s, _u| Ok("summary".into())).unwrap_err();
+        assert!(err.contains("AI 智能增强未开启"));
+    }
+
+    #[test]
+    fn plan_with_validate_retries_on_invalid_plan() {
+        let ai = ai_with_mode("fast");
+        let calls = std::cell::RefCell::new(Vec::<String>::new());
+        let plan = plan_with_validate(
+            &ai,
+            "sys",
+            "需求",
+            |p| {
+                if p.contains("badop") {
+                    Err("第 1 行：不认识的操作「badop」".into())
+                } else {
+                    Ok(())
+                }
+            },
+            |_s, u| {
+                let n = calls.borrow().len();
+                calls.borrow_mut().push(u.to_string());
+                if n == 0 {
+                    Ok("badop \"x\"".into())
+                } else {
+                    Ok("append \"好内容\"".into())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.plan, "append \"好内容\"");
+        assert_eq!(plan.rounds, 2);
+        assert!(plan.authorized);
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].contains("上次输出不合要求"));
+        assert!(calls[1].contains("不认识的操作"));
+    }
+
+    #[test]
+    fn plan_with_validate_retries_on_empty_output() {
+        let ai = ai_with_mode("standard");
+        let calls = std::cell::RefCell::new(0u32);
+        let plan = plan_with_validate(
+            &ai,
+            "sys",
+            "需求",
+            |_| Ok(()),
+            |_s, _u| {
+                let n = *calls.borrow();
+                *calls.borrow_mut() += 1;
+                match n {
+                    0 => Ok("这里没有操作，只是解释".into()),
+                    1 => Ok("append \"内容\"".into()),
+                    _ => Ok("授权\n通过".into()),
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.plan, "append \"内容\"");
+        assert_eq!(plan.rounds, 3);
+        assert!(plan.authorized);
+    }
+
+    #[test]
+    fn plan_with_validate_attempt_limits_by_mode() {
+        for (mode, expected) in [("fast", 2u32), ("standard", 3), ("precise", 4)] {
+            let ai = ai_with_mode(mode);
+            let calls = std::cell::RefCell::new(0u32);
+            let err = plan_with_validate(
+                &ai,
+                "sys",
+                "需求",
+                |_| Err("不合法".into()),
+                |_s, _u| {
+                    *calls.borrow_mut() += 1;
+                    Ok("append \"x\"".into())
+                },
+            )
+            .unwrap_err();
+            assert_eq!(*calls.borrow(), expected, "模式 {mode}");
+            assert!(err.contains("没有生成合法的操作计划"), "{err}");
+            assert!(err.contains("不合法"), "{err}");
+        }
+    }
+
+    #[test]
+    fn plan_with_validate_rejects_invalid_review_correction() {
+        let ai = ai_with_mode("standard");
+        let calls = std::cell::RefCell::new(0u32);
+        let plan = plan_with_validate(
+            &ai,
+            "sys",
+            "需求",
+            |p| {
+                if p.contains("坏") {
+                    Err("不合法".into())
+                } else {
+                    Ok(())
+                }
+            },
+            |_s, _u| {
+                let n = *calls.borrow();
+                *calls.borrow_mut() += 1;
+                if n == 0 {
+                    Ok("append \"好\"".into())
+                } else {
+                    Ok("append \"坏\"".into())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.plan, "append \"好\"");
+        assert!(!plan.authorized);
+        assert!(plan.review.contains("保留原计划"), "{}", plan.review);
+        assert_eq!(plan.rounds, 2);
     }
 }

@@ -84,6 +84,15 @@ check(readmeEn.includes("AI 智能增强"), "README.en 写明 AI 智能增强");
 const aiRs = read("src-tauri/src/ai.rs");
 check(aiRs.includes("spark-api-open.xf-yun.com"), "AI 内置接口是星火");
 check(aiRs.includes("BUILTIN_KEY_BYTES"), "AI 内置密钥存在");
+check(aiRs.includes("choose_with") && aiRs.includes("run_choose"), "AI 严格选项选择存在");
+check(aiRs.includes("plan_with_validate") && aiRs.includes("run_plan_checked"), "AI 计划校验轮询重试存在");
+check(read("src-tauri/src/store.rs").includes("ai-history.json"), "操作记录持久化 ai-history.json");
+check(read("src-tauri/src/commands.rs").includes("ai_quick_note"), "一键智能整理命令存在");
+check(read("src-tauri/src/commands.rs").includes("ai_history_undo"), "操作记录撤回命令存在");
+check(readme.includes("留痕") && readme.includes("撤回") && readme.includes("操作记录"), "README 写明操作留痕与撤回");
+check(readme.includes("一键智能整理"), "README 写明一键智能整理");
+check(readme.includes("界面预览") && readme.includes("<details>"), "README 有界面预览与折叠 FAQ");
+check(readme.includes("img.shields.io"), "README 有徽章");
 check(read("src-tauri/src/dsl.rs").includes("parse_plan"), "便签 DSL 解析存在");
 for (const f of ["README.md", "README.en.md", "docs/FAQ.md"]) {
   const t = read(f);

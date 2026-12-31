@@ -10,6 +10,7 @@ interface MockState {
   images: Record<string, string>;
   locked: boolean;
   history?: Record<string, (T.HistoryItem & { content?: string })[]>;
+  aiHistory?: T.AiHistoryEntry[];
   quickClosed?: boolean;
 }
 
@@ -121,7 +122,7 @@ function seedState(): MockState {
     days: 1,
     repeat: "none",
   };
-  return { notes: { [id]: note }, settings: defaultSettings(), countdowns: [cd], images: {}, locked: false, history: {} };
+  return { notes: { [id]: note }, settings: defaultSettings(), countdowns: [cd], images: {}, locked: false, history: {}, aiHistory: [] };
 }
 
 function load(): MockState {
@@ -132,6 +133,7 @@ function load(): MockState {
       parsed.settings = { ...defaultSettings(), ...parsed.settings };
       parsed.settings.ai = { ...defaultSettings().ai, ...(parsed.settings.ai || {}) };
       parsed.history = parsed.history || {};
+      parsed.aiHistory = parsed.aiHistory || [];
       return parsed;
     }
   } catch {
@@ -317,12 +319,68 @@ function mockAiPlan(note: T.NoteDto, instruction: string, modeRaw: unknown): T.A
     dsl = `append "${esc(instruction)}"`;
   }
   if (mode === "fast") {
-    return { mode, plan: dsl, review: "快速模式：直接生成，未做复核", authorized: true, rounds: 1 };
+    return { mode, plan: dsl, review: "快速模式：直接生成，未做复核", authorized: true, rounds: 1, choice: "" };
   }
   if (mode === "precise") {
-    return { mode, plan: dsl, review: "复核通过：经过多轮复核，计划满足需求且操作合法完整", authorized: true, rounds: 3 };
+    return { mode, plan: dsl, review: "复核通过：经过多轮复核，计划满足需求且操作合法完整", authorized: true, rounds: 3, choice: "" };
   }
-  return { mode, plan: dsl, review: "复核通过：计划满足需求，操作名与参数合法完整", authorized: true, rounds: 2 };
+  return { mode, plan: dsl, review: "复核通过：计划满足需求，操作名与参数合法完整", authorized: true, rounds: 2, choice: "" };
+}
+
+interface MockMetaSnapshot {
+  color: string;
+  pinned: boolean;
+  opacity: number;
+  font_size: number;
+  tags: string[];
+  remind_at: string | null;
+  reminded: boolean;
+  visible: boolean;
+  collapsed: boolean;
+}
+
+function snapshotMeta(n: T.NoteDto): MockMetaSnapshot {
+  return {
+    color: n.color,
+    pinned: n.pinned,
+    opacity: n.opacity,
+    font_size: n.font_size,
+    tags: [...n.tags],
+    remind_at: n.remind_at,
+    reminded: n.reminded,
+    visible: n.visible,
+    collapsed: n.collapsed,
+  };
+}
+
+function localStamp(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function nextHistoryId(s: MockState): string {
+  const base = `h-${Date.now()}`;
+  const list = s.aiHistory || [];
+  if (!list.some((e) => e.id === base)) return base;
+  for (let i = 2; i < 1000; i++) {
+    const cand = `${base}-${i}`;
+    if (!list.some((e) => e.id === cand)) return cand;
+  }
+  return base;
+}
+
+function pushAiHistory(s: MockState, entry: T.AiHistoryEntry): void {
+  s.aiHistory = [entry, ...(s.aiHistory || [])].slice(0, 100);
+}
+
+function newNoteId(s: MockState): string {
+  const raw = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
+  const base = `${raw.slice(0, 8)}-${raw.slice(8, 14)}`;
+  let id = base;
+  let i = 2;
+  while (s.notes[id]) id = `${base}-${i++}`;
+  return id;
 }
 
 export async function mockInvoke(cmd: string, args: Record<string, any>): Promise<any> {
@@ -502,12 +560,16 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     }
     case "ai_apply_note": {
       requireUnlocked();
-      const ops = parseMockPlan(String(args.plan ?? ""));
+      const planObj = (typeof args.plan === "string" ? { plan: args.plan } : args.plan || {}) as Partial<T.AiPlan>;
+      const planText = String(planObj.plan ?? "");
+      const ops = parseMockPlan(planText);
       if (!ops.length) throw new Error("计划里没有可执行的操作");
       const n = s.notes[args.id];
       if (!n) throw new Error("便签不存在");
       const messages: string[] = [];
       const original = n.content;
+      const beforeMeta = snapshotMeta(n);
+      const createdIds: string[] = [];
       let content = original;
       let metaChanged = false;
       let deleteAfter = false;
@@ -555,11 +617,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
           }
           metaChanged = true;
         } else if (op.name === "create") {
-          let id = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
-          const base = `${id.slice(0, 8)}-${id.slice(8, 14)}`;
-          id = base;
-          let ci = 2;
-          while (s.notes[id]) id = `${base}-${ci++}`;
+          const id = newNoteId(s);
           const now = nowIso();
           const created: T.NoteDto = {
             id,
@@ -581,6 +639,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
             word_count: wc(arg),
           };
           s.notes[id] = created;
+          createdIds.push(id);
           messages.push(`已新建便签「${created.title}」`);
         } else if (op.name === "delete") {
           deleteAfter = true;
@@ -599,15 +658,223 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         n.word_count = wc(content);
         n.updated_at = nowIso();
       }
+      const deletedMeta = deleteAfter ? snapshotMeta(n) : null;
       if (deleteAfter) {
         delete s.notes[n.id];
         messages.push("已删除当前便签到回收站");
       }
+      const undoData = {
+        note_id: n.id,
+        before_content: original,
+        before_meta: beforeMeta,
+        created: createdIds,
+        content_changed: content !== original,
+        meta_changed: metaChanged,
+        deleted: deleteAfter,
+        deleted_content: deleteAfter ? content : null,
+        deleted_meta: deletedMeta,
+      };
+      const historyId = nextHistoryId(s);
+      pushAiHistory(s, {
+        id: historyId,
+        at: localStamp(),
+        instruction: String(args.instruction ?? "").trim().slice(0, 500),
+        mode: planObj.mode || s.settings.ai.mode,
+        plan: planText,
+        review: planObj.review || "",
+        authorized: Boolean(planObj.authorized),
+        rounds: Number(planObj.rounds || 1),
+        choice: planObj.choice || "",
+        messages: [...messages],
+        undoable: true,
+        undone: false,
+        undo_note: "",
+        undo_data: JSON.stringify(undoData),
+      });
       save(s);
       if (content !== original && !deleteAfter) emit("note-saved", { id: n.id });
       if (metaChanged && !deleteAfter) emit("note-meta-changed", { id: n.id });
       emit("notes-changed");
-      return { messages } satisfies T.AiApplyResult;
+      return { messages, history_id: historyId } satisfies T.AiApplyResult;
+    }
+    case "ai_quick_note": {
+      requireUnlocked();
+      if (!s.settings.ai.enabled) throw new Error("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+      const n = s.notes[args.id];
+      if (!n) throw new Error("便签不存在");
+      if (!n.content.trim()) throw new Error("这张便签还是空的");
+      const text = n.content;
+      const hasSummary = /总结|要点|纪要/.test(text);
+      const hasTodo = /待办|\[[ xX]\]/.test(text);
+      let choice = "todos";
+      if (hasSummary && hasTodo) choice = "both";
+      else if (hasSummary) choice = "summary";
+      else if (hasTodo) choice = "todos";
+      const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+      const clean = (l: string) => l.replace(/^[-*]\s*(\[[ xX]\])?\s*/, "").replace(/^\d+[.、]\s*/, "").trim();
+      const picked = lines.map(clean).filter(Boolean);
+      const source = picked.length ? picked : [text];
+      const summaryItems = source.slice(0, 5).map((t, i) => `${i + 1}. ${t}`);
+      const todoItems = source.slice(0, 4).map((t) => `- [ ] ${t}`);
+      let generated = "";
+      let label = "提取待办";
+      let count = 0;
+      let unit = "待办";
+      if (choice === "summary") {
+        generated = summaryItems.join("\n");
+        label = "总结要点";
+        count = summaryItems.length;
+        unit = "要点";
+      } else if (choice === "both") {
+        generated = `${summaryItems.join("\n")}\n\n待办\n${todoItems.join("\n")}`;
+        label = "要点+待办";
+        count = summaryItems.length + todoItems.length;
+        unit = "内容";
+      } else {
+        generated = todoItems.join("\n");
+        label = "提取待办";
+        count = todoItems.length;
+        unit = "待办";
+      }
+      const before = n.content;
+      const base = before.trimEnd();
+      const next = base ? `${base}\n\n${generated}\n` : `${generated}\n`;
+      const list = s.history![n.id] || [];
+      const at = `${new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 17)}`;
+      list.unshift({ at, size: new Blob([before]).size, preview: notePreview(before).slice(0, 40) || "（空白）", content: before });
+      s.history![n.id] = list.slice(0, 10);
+      n.content = next;
+      n.title = noteTitle(next);
+      n.preview = notePreview(next);
+      n.word_count = wc(next);
+      n.updated_at = nowIso();
+      const msg = `AI 判定：${label}；已追加 ${count} 条${unit}`;
+      const historyId = nextHistoryId(s);
+      pushAiHistory(s, {
+        id: historyId,
+        at: localStamp(),
+        instruction: "一键智能整理",
+        mode: s.settings.ai.mode,
+        plan: `append "${dslEscape(generated)}"`,
+        review: "一键智能整理：严格选项选择后直接生成",
+        authorized: true,
+        rounds: 1,
+        choice,
+        messages: [msg],
+        undoable: true,
+        undone: false,
+        undo_note: "",
+        undo_data: JSON.stringify({
+          note_id: n.id,
+          before_content: before,
+          before_meta: null,
+          created: [],
+          content_changed: true,
+          meta_changed: false,
+          deleted: false,
+          deleted_content: null,
+          deleted_meta: null,
+        }),
+      });
+      save(s);
+      emit("note-saved", { id: n.id });
+      emit("notes-changed");
+      return { messages: [msg], history_id: historyId } satisfies T.AiApplyResult;
+    }
+    case "ai_history_list":
+      return [...(s.aiHistory || [])];
+    case "ai_history_undo": {
+      requireUnlocked();
+      const entry = (s.aiHistory || []).find((e) => e.id === args.id);
+      if (!entry) throw new Error("操作记录不存在");
+      if (entry.undone) throw new Error("这条记录已经撤回过了");
+      if (!entry.undoable) throw new Error("这条记录不支持撤回");
+      let data: any;
+      try {
+        data = JSON.parse(entry.undo_data || "{}");
+      } catch {
+        throw new Error("这条记录缺少撤回数据");
+      }
+      const messages: string[] = [];
+      let contentRestored = false;
+      let metaRestored = false;
+      if (data.deleted) {
+        if (data.deleted_content != null) {
+          const dm = data.deleted_meta || {};
+          const nid = newNoteId(s);
+          const now = nowIso();
+          const content = String(data.deleted_content);
+          s.notes[nid] = {
+            id: nid,
+            content,
+            title: noteTitle(content),
+            preview: notePreview(content),
+            created_at: now,
+            updated_at: now,
+            color: dm.color || s.settings.default_color,
+            pinned: dm.pinned ?? s.settings.default_pinned,
+            opacity: dm.opacity ?? s.settings.default_opacity,
+            font_size: dm.font_size ?? s.settings.default_font_size,
+            tags: Array.isArray(dm.tags) ? [...dm.tags] : [],
+            remind_at: dm.remind_at ?? null,
+            reminded: Boolean(dm.reminded),
+            visible: true,
+            collapsed: Boolean(dm.collapsed),
+            window: null,
+            word_count: wc(content),
+          };
+          messages.push(`已恢复被删除的便签（新编号 ${nid}）`);
+        }
+      } else {
+        const n = s.notes[data.note_id];
+        if (n) {
+          if (data.content_changed && data.before_content != null) {
+            const before = String(data.before_content);
+            const hl = s.history![n.id] || [];
+            hl.unshift({ at: new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 17), size: new Blob([n.content]).size, preview: notePreview(n.content).slice(0, 40) || "（空白）", content: n.content });
+            s.history![n.id] = hl.slice(0, 10);
+            n.content = before;
+            n.title = noteTitle(before);
+            n.preview = notePreview(before);
+            n.word_count = wc(before);
+            n.updated_at = nowIso();
+            contentRestored = true;
+            messages.push("已恢复便签内容");
+          }
+          if (data.meta_changed && data.before_meta) {
+            const bm = data.before_meta;
+            n.color = bm.color ?? n.color;
+            n.pinned = bm.pinned ?? n.pinned;
+            n.opacity = bm.opacity ?? n.opacity;
+            n.font_size = bm.font_size ?? n.font_size;
+            n.tags = Array.isArray(bm.tags) ? [...bm.tags] : n.tags;
+            n.remind_at = bm.remind_at ?? null;
+            n.reminded = Boolean(bm.reminded);
+            n.visible = bm.visible ?? n.visible;
+            n.collapsed = bm.collapsed ?? n.collapsed;
+            metaRestored = true;
+            messages.push("已恢复便签颜色、标签、置顶和提醒");
+          }
+        } else {
+          messages.push("原便签已不存在，未恢复内容");
+        }
+      }
+      const created: string[] = Array.isArray(data.created) ? data.created : [];
+      let removed = 0;
+      for (const cid of created) {
+        if (s.notes[cid]) {
+          delete s.notes[cid];
+          removed++;
+        }
+      }
+      if (removed > 0) messages.push(`已删除本次新建的 ${removed} 张便签`);
+      entry.undone = true;
+      entry.undo_note = messages.join("；");
+      save(s);
+      if (contentRestored) emit("note-saved", { id: data.note_id });
+      if (metaRestored) emit("note-meta-changed", { id: data.note_id });
+      emit("notes-changed");
+      return { messages, history_id: entry.id } satisfies T.AiApplyResult;
     }
     case "update_note_meta": {
       requireUnlocked();

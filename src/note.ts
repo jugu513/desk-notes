@@ -1,7 +1,7 @@
 import { api, onEvent } from "./api";
 import { renderMarkdown } from "./markdown";
 import { applyAppTheme, applyNoteTheme, NOTE_COLORS } from "./theme";
-import type { AiPlan, HistoryItem, NoteDto, Settings } from "./types";
+import type { AiHistoryEntry, AiPlan, HistoryItem, NoteDto, Settings } from "./types";
 import { $, debounce, escapeHtml, iconSvg, modalConfirm, modalPrompt, toast, toLocalInputValue } from "./ui";
 import {
   currentMonitorInfo,
@@ -352,6 +352,11 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
     return "标准";
   }
 
+  function shortText(s: string, max: number): string {
+    const t = s.replace(/\s+/g, " ").trim();
+    return t.length > max ? t.slice(0, max) + "…" : t;
+  }
+
   async function openAiDialog(): Promise<void> {
     openMenu(false);
     if (!note) return;
@@ -368,6 +373,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       <div class="ai-actions">
         <button class="btn btn-sm" data-ai-quick="summary">总结要点</button>
         <button class="btn btn-sm" data-ai-quick="todos">提取待办</button>
+        <button class="btn btn-sm ai-oneclick" title="AI 先严格判断类型，再直接追加整理结果，可撤回">一键智能整理</button>
       </div>
       <div class="ai-input-row">
         <input type="text" class="ai-input" placeholder="告诉 AI 智能增强要对这张便签做什么，例如：提取待办" />
@@ -379,6 +385,10 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       </div>
       <div class="ai-review hidden"></div>
       <div class="ai-result hidden"></div>
+      <div class="ai-history-wrap">
+        <div class="menu-label">操作记录</div>
+        <div class="ai-history"></div>
+      </div>
       <div class="modal-actions">
         <button class="btn" data-v="close">关闭</button>
         <button class="btn btn-primary ai-confirm" disabled>确认执行</button>
@@ -392,16 +402,71 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
     const planEl = mask.querySelector(".ai-plan") as HTMLElement;
     const reviewEl = mask.querySelector(".ai-review") as HTMLElement;
     const resultEl = mask.querySelector(".ai-result") as HTMLElement;
+    const historyEl = mask.querySelector(".ai-history") as HTMLElement;
     let plan: AiPlan | null = null;
+    let planInstruction = "";
     let busy = false;
     let applied = false;
 
     const setBusy = (v: boolean): void => {
       busy = v;
       generateBtn.disabled = v;
-      mask.querySelectorAll("[data-ai-quick]").forEach((b) => ((b as HTMLButtonElement).disabled = v));
+      mask.querySelectorAll("[data-ai-quick], .ai-oneclick").forEach((b) => ((b as HTMLButtonElement).disabled = v));
       confirmBtn.disabled = v || applied || !plan || !plan.plan.trim();
     };
+
+    function renderHistory(items: AiHistoryEntry[]): void {
+      if (!items.length) {
+        historyEl.innerHTML = `<div class="hist-empty">还没有操作记录，执行 AI 计划或一键智能整理后会留痕，可随时撤回。</div>`;
+        return;
+      }
+      historyEl.innerHTML = items
+        .map((it) => {
+          const stateText = it.undone ? "已撤回" : it.undoable ? "可撤回" : "仅留痕";
+          const stateCls = it.undone ? "undone" : it.undoable ? "can" : "trace";
+          const msg = (it.messages || []).join("；");
+          const cmd = it.instruction || it.choice || "（无指令）";
+          return `<div class="ai-hist-row" data-hid="${escapeHtml(it.id)}">
+            <div class="hist-main">
+              <b>${escapeHtml(it.at)} · ${escapeHtml(aiModeText(it.mode))}模式 · <span class="ai-hist-state ${stateCls}">${stateText}</span></b>
+              <span>${escapeHtml(shortText(cmd, 24))}${msg ? " · " + escapeHtml(shortText(msg, 30)) : ""}</span>
+            </div>
+            ${!it.undone && it.undoable ? `<button class="btn btn-sm ai-undo" data-undo="${escapeHtml(it.id)}">撤回</button>` : ""}
+          </div>`;
+        })
+        .join("");
+    }
+
+    async function loadHistory(): Promise<void> {
+      try {
+        const list = await api.aiHistoryList();
+        renderHistory(list.slice(0, 10));
+      } catch (err) {
+        historyEl.innerHTML = `<div class="hist-empty">${escapeHtml(String(err))}</div>`;
+      }
+    }
+
+    async function refreshNote(): Promise<boolean> {
+      try {
+        const dto = await api.getNote(id);
+        note = { ...dto };
+        editor.value = dto.content;
+        lastSaved = dto.content;
+        dirty = false;
+        saveFailed = false;
+        updateFoot();
+        applyVisual();
+        renderMenu();
+        if (mode === "preview") {
+          setPreview(false);
+          setPreview(true);
+        }
+        return true;
+      } catch {
+        // 便签已被删除
+        return false;
+      }
+    }
 
     async function generate(): Promise<void> {
       if (busy) return;
@@ -423,6 +488,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
         if (dirty) await save();
         const res = await api.aiPlanNote(id, instruction);
         plan = res;
+        planInstruction = instruction;
         planEl.textContent = res.plan || "（没有生成可执行的操作）";
         planWrap.classList.remove("hidden");
         const status = res.authorized ? "已授权" : "待确认";
@@ -443,30 +509,62 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       setBusy(true);
       try {
         if (dirty) await save();
-        const res = await api.aiApplyNote(id, plan.plan);
+        const res = await api.aiApplyNote(id, planInstruction, plan);
         resultEl.classList.remove("hidden");
         resultEl.textContent = res.messages.length ? res.messages.join("\n") : "已执行";
         applied = true;
-        try {
-          const dto = await api.getNote(id);
-          note = { ...dto };
-          editor.value = dto.content;
-          lastSaved = dto.content;
-          dirty = false;
-          saveFailed = false;
-          updateFoot();
-          applyVisual();
-          renderMenu();
-          if (mode === "preview") {
-            setPreview(false);
-            setPreview(true);
-          }
-        } catch {
-          // 便签已被删除：关闭对话框
+        const ok = await refreshNote();
+        if (!ok) {
           mask.remove();
           return;
         }
+        await loadHistory();
         toast("AI 智能增强已执行");
+      } catch (err) {
+        resultEl.classList.remove("hidden");
+        resultEl.textContent = String(err);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function oneClick(): Promise<void> {
+      if (busy) return;
+      setBusy(true);
+      resultEl.classList.remove("hidden");
+      resultEl.textContent = "AI 正在判断并整理…";
+      try {
+        if (dirty) await save();
+        const res = await api.aiQuickNote(id);
+        resultEl.textContent = res.messages.length ? res.messages.join("\n") : "已整理";
+        const ok = await refreshNote();
+        if (!ok) {
+          mask.remove();
+          return;
+        }
+        await loadHistory();
+        toast(res.messages[0] || "一键智能整理完成");
+      } catch (err) {
+        resultEl.textContent = String(err);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function undo(historyId: string): Promise<void> {
+      if (busy) return;
+      setBusy(true);
+      try {
+        const res = await api.aiHistoryUndo(historyId);
+        resultEl.classList.remove("hidden");
+        resultEl.textContent = res.messages.length ? res.messages.join("\n") : "已撤回";
+        const ok = await refreshNote();
+        if (!ok) {
+          mask.remove();
+          return;
+        }
+        await loadHistory();
+        toast(res.messages[0] || "已撤回");
       } catch (err) {
         resultEl.classList.remove("hidden");
         resultEl.textContent = String(err);
@@ -487,6 +585,15 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
         void generate();
         return;
       }
+      if (t.closest(".ai-oneclick")) {
+        void oneClick();
+        return;
+      }
+      const undoBtn = t.closest("[data-undo]") as HTMLElement | null;
+      if (undoBtn?.dataset.undo) {
+        void undo(undoBtn.dataset.undo);
+        return;
+      }
       if (t.closest(".ai-generate")) {
         void generate();
         return;
@@ -501,6 +608,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
         void generate();
       }
     });
+    void loadHistory();
     setTimeout(() => inputEl.focus(), 50);
   }
 

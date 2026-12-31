@@ -1,4 +1,4 @@
-use crate::models::{valid_color, NoteMetaPatch, COLORS};
+use crate::models::{valid_color, NoteMeta, NoteMetaPatch, COLORS};
 use crate::store::Store;
 use chrono::{Duration, Local, SecondsFormat};
 
@@ -15,14 +15,22 @@ pub struct Op {
     pub opts: Vec<(String, String)>,
 }
 
-/// 执行结果：给界面展示的消息 + 需要后续处理的信息。
-#[derive(Debug, Clone, Default, PartialEq)]
+/// 执行结果：给界面展示的消息 + 需要后续处理的信息 + 撤回所需快照。
+#[derive(Debug, Clone, Default)]
 pub struct ApplyOutcome {
     pub messages: Vec<String>,
     pub created: Vec<String>,
     pub deleted: bool,
     pub content_changed: bool,
     pub meta_changed: bool,
+    /// 应用前当前便签内容
+    pub before_content: String,
+    /// 应用前当前便签元信息
+    pub before_meta: Option<NoteMeta>,
+    /// 本次删除的便签内容（删除时的内容）
+    pub deleted_content: Option<String>,
+    /// 本次删除的便签元信息
+    pub deleted_meta: Option<NoteMeta>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -227,7 +235,11 @@ pub fn apply_ops(store: &mut Store, id: &str, ops: &[Op]) -> Result<ApplyOutcome
     }
     let mut content = store.read_content(id)?;
     let original = content.clone();
-    let mut out = ApplyOutcome::default();
+    let mut out = ApplyOutcome {
+        before_content: original.clone(),
+        before_meta: store.meta.notes.get(id).cloned(),
+        ..Default::default()
+    };
     let mut delete_after = false;
     for op in ops {
         match op.name.as_str() {
@@ -343,6 +355,8 @@ pub fn apply_ops(store: &mut Store, id: &str, ops: &[Op]) -> Result<ApplyOutcome
         out.content_changed = true;
     }
     if delete_after {
+        out.deleted_content = Some(content.clone());
+        out.deleted_meta = store.meta.notes.get(id).cloned();
         store.delete_note(id, true)?;
         out.deleted = true;
         out.messages.push("已删除当前便签到回收站".into());
@@ -491,5 +505,25 @@ mod tests {
         let ops = parse_plan("append \"- [ ] 写周报\"").unwrap();
         apply_ops(&mut store, &note.id, &ops).unwrap();
         assert_eq!(store.read_content(&note.id).unwrap(), "- [ ] 写周报\n");
+    }
+
+    #[test]
+    fn apply_outcome_carries_undo_snapshot() {
+        let (_dir, mut store) = new_store();
+        let note = store.create_note(Some("原内容".into()), Some("pink".into())).unwrap();
+        let ops = parse_plan("append \"追加\"\ncolor blue\ncreate \"新便签\"").unwrap();
+        let out = apply_ops(&mut store, &note.id, &ops).unwrap();
+        assert_eq!(out.before_content, "原内容");
+        let before_meta = out.before_meta.clone().unwrap();
+        assert_eq!(before_meta.color, "pink");
+        assert_eq!(out.created.len(), 1);
+        assert!(out.deleted_content.is_none());
+        assert!(out.deleted_meta.is_none());
+
+        let ops = parse_plan("delete").unwrap();
+        let out2 = apply_ops(&mut store, &note.id, &ops).unwrap();
+        assert!(out2.deleted);
+        assert!(out2.deleted_content.unwrap().contains("追加"));
+        assert_eq!(out2.deleted_meta.unwrap().color, "blue");
     }
 }

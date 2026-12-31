@@ -69,7 +69,11 @@ export const api = {
   restoreNoteHistory: (id: string, at: string) => call<T.NoteDto>("restore_note_history", { id, at }),
   aiOrganizeNote: (id: string, mode: "summary" | "todos") => call<string>("ai_organize_note", { id, mode }),
   aiPlanNote: (id: string, instruction: string) => call<T.AiPlan>("ai_plan_note", { id, instruction }),
-  aiApplyNote: (id: string, plan: string) => call<T.AiApplyResult>("ai_apply_note", { id, plan }),
+  aiApplyNote: (id: string, instruction: string, plan: T.AiPlan) =>
+    call<T.AiApplyResult>("ai_apply_note", { id, instruction, plan }),
+  aiQuickNote: (id: string) => call<T.AiApplyResult>("ai_quick_note", { id }),
+  aiHistoryList: () => call<T.AiHistoryEntry[]>("ai_history_list"),
+  aiHistoryUndo: (id: string) => call<T.AiApplyResult>("ai_history_undo", { id }),
   setCountdownDesktop: (id: string, onDesktop: boolean) => call<void>("set_countdown_desktop", { id, onDesktop }),
   setCountdownWindowState: (id: string, winState: T.WindowState) => call<void>("set_countdown_window_state", { id, winState }),
   saveImage: (noteId: string, data: string, ext: string) => call<string>("save_image", { noteId, data, ext }),
