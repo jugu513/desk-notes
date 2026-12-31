@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+// 自检：版本一致、文件齐全、文档口径。零依赖，离线可跑。
+import { readFileSync, existsSync, statSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+let failed = 0;
+const ok = (msg) => console.log(`  ok  ${msg}`);
+const bad = (msg) => {
+  failed++;
+  console.error(`FAIL  ${msg}`);
+};
+const check = (cond, msg) => (cond ? ok(msg) : bad(msg));
+
+function read(rel) {
+  return readFileSync(join(root, rel), "utf8");
+}
+
+// 版本号一致
+const pkg = JSON.parse(read("package.json"));
+const conf = JSON.parse(read("src-tauri/tauri.conf.json"));
+const cargo = read("src-tauri/Cargo.toml");
+const cargoVer = (cargo.match(/^version\s*=\s*"([^"]+)"/m) || [])[1];
+const configVer = (read("src/config.ts").match(/APP_VERSION\s*=\s*"([^"]+)"/) || [])[1];
+check(pkg.version === conf.version && conf.version === cargoVer && cargoVer === configVer, `版本号一致 ${pkg.version}`);
+
+// 必备文件
+const files = [
+  "index.html",
+  "src/main.ts",
+  "src/note.ts",
+  "src/manager.ts",
+  "src/settings.ts",
+  "src/countdown.ts",
+  "src-tauri/src/lib.rs",
+  "src-tauri/src/store.rs",
+  "src-tauri/tauri.conf.json",
+  "src-tauri/capabilities/default.json",
+  "src-tauri/icons/icon.ico",
+  "src-tauri/icons/icon.png",
+  "README.md",
+  "README.en.md",
+  "LICENSE",
+  "docs/FAQ.md",
+  "docs/screenshots/01-manager.png",
+  "assets/support-wechat.png",
+  "assets/support-alipay.jpg",
+  "THIRD-PARTY-NOTICES.md",
+  "dev/make_icons.py",
+];
+for (const f of files) check(existsSync(join(root, f)) && statSync(join(root, f)).size > 0, `文件存在 ${f}`);
+
+// README 结构
+const readme = read("README.md");
+for (const h of ["## 下载", "## 功能", "## 怎么用", "## 数据在哪里", "## 求打赏", "## 许可"]) {
+  check(readme.includes(h), `README 有 ${h}`);
+}
+const readmeEn = read("README.en.md");
+for (const h of ["## Download", "## Features", "## Data", "## Tip jar", "## License"]) {
+  check(readmeEn.includes(h), `README.en 有 ${h}`);
+}
+
+// 求打赏文案只出现固定两句
+check(readme.includes("如果它帮到你，可以请我喝杯奶茶。"), "README 打赏文案");
+check(readmeEn.includes("If it helps, you can buy me a milk tea."), "README.en 打赏文案");
+check(readme.includes("support-wechat.png") && readme.includes("support-alipay.jpg"), "README 两张收款码");
+check(!/支持作者|赞助|捐赠/.test(readme), "README 不出现「支持作者 / 赞助 / 捐赠」");
+
+// 对外文档不提程序副本
+for (const f of ["README.md", "README.en.md", "docs/FAQ.md"]) {
+  const t = read(f);
+  check(!/程序副本|备份程序本体|LOCALAPPDATA.*Programs|Programs\\便签贴|Programs\/便签贴/.test(t), `${f} 不提程序副本`);
+}
+
+// 内置 AI 声明不适用（项目不用 AI），确认文档没有 AI 字样
+check(!/AI 对话|内置模型|星火/.test(readme), "README 不写 AI 功能");
+
+// 桌面端路径
+check(conf.identifier === "com.notestick.app", "identifier 固定");
+check(conf.bundle.active === false, "bundle.active = false（绿色 exe）");
+
+if (failed) {
+  console.error(`\n${failed} 项未通过`);
+  process.exit(1);
+}
+console.log("\n全部通过");

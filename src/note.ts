@@ -1,0 +1,586 @@
+import { api, onEvent } from "./api";
+import { renderMarkdown } from "./markdown";
+import { applyAppTheme, applyNoteTheme, NOTE_COLORS } from "./theme";
+import type { NoteDto, Settings } from "./types";
+import { $, debounce, escapeHtml, iconSvg, modalConfirm, modalPrompt, toLocalInputValue } from "./ui";
+import {
+  currentMonitorInfo,
+  currentRect,
+  onCloseRequested,
+  onMoved,
+  onResized,
+  setPhysicalPos,
+  setPhysicalSize,
+  startResize,
+  toWindowState,
+  windowReady,
+  type ResizeDir,
+} from "./win";
+
+const TEMPLATES = [
+  { key: "meeting", name: "会议纪要" },
+  { key: "todo", name: "待办清单" },
+  { key: "shopping", name: "购物清单" },
+  { key: "week", name: "周计划" },
+];
+
+const TEMPLATE_TEXT: Record<string, string> = {
+  meeting: "## 会议纪要\n\n- 时间：\n- 参会人：\n\n### 议题\n\n1. \n\n### 结论\n\n- \n\n### 待办\n\n- [ ] \n",
+  todo: "## 待办\n\n- [ ] \n- [ ] \n- [ ] \n",
+  shopping: "## 购物清单\n\n- [ ] \n- [ ] \n- [ ] \n",
+  week: "## 本周计划\n\n### 重要的事\n\n- [ ] \n\n### 其他\n\n- [ ] \n",
+};
+
+const RESIZE_HANDLES: { dir: ResizeDir; cls: string }[] = [
+  { dir: "North", cls: "rh-n" },
+  { dir: "South", cls: "rh-s" },
+  { dir: "West", cls: "rh-w" },
+  { dir: "East", cls: "rh-e" },
+  { dir: "NorthWest", cls: "rh-nw" },
+  { dir: "NorthEast", cls: "rh-ne" },
+  { dir: "SouthWest", cls: "rh-sw" },
+  { dir: "SouthEast", cls: "rh-se" },
+];
+
+export async function mountNote(root: HTMLElement, initialId: string, label: string): Promise<void> {
+  let id = initialId;
+  let note: NoteDto | null = null;
+  let settings: Settings | null = null;
+  let mode: "edit" | "preview" = "edit";
+  let dirty = false;
+  let saving = false;
+  let saveFailed = false;
+  let locked = false;
+  let collapsed = false;
+  let dockSide: "left" | "right" | null = null;
+  let expandedW = 0;
+  let expandedH = 0;
+  let programmatic = false;
+  let menuOpen = false;
+  let collapsedTimer: number | undefined;
+
+  root.innerHTML = `
+    <div class="note-shell">
+      <div class="note-card">
+        <div class="note-bar" data-tauri-drag-region>
+          <span class="note-grip" data-tauri-drag-region>${iconSvg("more", 12)}</span>
+          <span class="note-remind-badge hidden" title="已设提醒">${iconSvg("clock", 12)}</span>
+          <span class="spacer" data-tauri-drag-region></span>
+          <button class="bar-btn" data-act="preview" title="切换 Markdown 预览 (Ctrl+E)">${iconSvg("eye", 14)}</button>
+          <button class="bar-btn" data-act="pin" title="置顶">${iconSvg("pin", 14)}</button>
+          <button class="bar-btn" data-act="menu" title="菜单">${iconSvg("more", 14)}</button>
+          <button class="bar-btn" data-act="close" title="隐藏便签">${iconSvg("close", 14)}</button>
+        </div>
+        <div class="note-body">
+          <textarea class="editor" spellcheck="false" placeholder="写点什么…"></textarea>
+          <div class="preview markdown-body hidden"></div>
+        </div>
+        <div class="note-foot">
+          <span class="foot-count"></span>
+          <span class="foot-status">已保存</span>
+        </div>
+        <div class="note-menu hidden"></div>
+        <div class="lock-overlay hidden">
+          <div class="lock-box">
+            <div class="lock-title">便签贴已锁定</div>
+            <input type="password" class="lock-input" placeholder="输入密码" />
+            <button class="btn btn-primary lock-btn">解锁</button>
+            <div class="lock-err"></div>
+          </div>
+        </div>
+      </div>
+      <div class="dock-strip"></div>
+    </div>`;
+
+  const shell = $(".note-shell", root);
+  const card = $(".note-card", root);
+  const bar = $(".note-bar", root);
+  const editor = $(".editor", root) as HTMLTextAreaElement;
+  const preview = $(".preview", root);
+  const menu = $(".note-menu", root);
+  const footCount = $(".foot-count", root);
+  const footStatus = $(".foot-status", root);
+  const remindBadge = $(".note-remind-badge", root);
+  const lockOverlay = $(".lock-overlay", root);
+  const lockInput = $(".lock-input", root) as HTMLInputElement;
+  const lockBtn = $(".lock-btn", root);
+  const lockErr = $(".lock-err", root);
+
+  for (const h of RESIZE_HANDLES) {
+    const div = document.createElement("div");
+    div.className = `resize-handle ${h.cls}`;
+    div.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void startResize(h.dir);
+    });
+    card.appendChild(div);
+  }
+
+  function applyVisual(): void {
+    if (!note || !settings) return;
+    applyAppTheme(settings.theme);
+    applyNoteTheme(shell, note.color, note.opacity, settings.theme);
+    card.style.setProperty("--note-font", `${note.font_size}px`);
+    const pinBtn = bar.querySelector('[data-act="pin"]') as HTMLElement;
+    pinBtn.classList.toggle("active", note.pinned);
+    remindBadge.classList.toggle("hidden", !note.remind_at);
+    if (note.remind_at) {
+      remindBadge.title = `提醒：${new Date(note.remind_at).toLocaleString()}${note.reminded ? "（已提醒）" : ""}`;
+    }
+  }
+
+  function updateFoot(): void {
+    if (!note) return;
+    footCount.textContent = `${note.word_count} 字`;
+    if (saveFailed) footStatus.textContent = "保存失败";
+    else if (dirty || saving) footStatus.textContent = "保存中…";
+    else footStatus.textContent = "已保存";
+  }
+
+  function setPreview(on: boolean): void {
+    mode = on ? "preview" : "edit";
+    if (on) {
+      preview.innerHTML = renderMarkdown(editor.value);
+      preview.classList.remove("hidden");
+      editor.classList.add("hidden");
+      void hydrateImages(preview);
+      bar.querySelector('[data-act="preview"]')!.innerHTML = iconSvg("edit", 14);
+    } else {
+      preview.classList.add("hidden");
+      editor.classList.remove("hidden");
+      bar.querySelector('[data-act="preview"]')!.innerHTML = iconSvg("eye", 14);
+      editor.focus();
+    }
+  }
+
+  async function hydrateImages(container: HTMLElement): Promise<void> {
+    const imgs = Array.from(container.querySelectorAll("img")) as HTMLImageElement[];
+    for (const img of imgs) {
+      const src = img.getAttribute("src") || "";
+      if (src.startsWith("images/")) {
+        try {
+          const dataUrl = await api.readImage(src);
+          if (dataUrl) img.src = dataUrl;
+        } catch {
+          img.style.display = "none";
+        }
+      }
+    }
+  }
+
+  async function save(force = false): Promise<void> {
+    if (!note || locked) return;
+    if (!dirty && !force) return;
+    saving = true;
+    updateFoot();
+    const content = editor.value;
+    try {
+      const dto = await api.saveNote(id, content);
+      note = { ...note, ...dto, content };
+      dirty = false;
+      saveFailed = false;
+      updateFoot();
+    } catch (e) {
+      saveFailed = true;
+      updateFoot();
+      console.error(e);
+    } finally {
+      saving = false;
+    }
+  }
+
+  const debouncedSave = debounce(() => void save(), 300);
+
+  async function load(): Promise<void> {
+    try {
+      const [dto, s] = await Promise.all([api.getNote(id), api.getSettings()]);
+      note = dto;
+      settings = s;
+      locked = false;
+      lockOverlay.classList.add("hidden");
+      editor.disabled = false;
+      editor.value = dto.content;
+      dirty = false;
+      applyVisual();
+      updateFoot();
+      renderMenu();
+      setPreview(false);
+    } catch (e) {
+      if (String(e).includes("锁定")) {
+        showLock();
+      } else {
+        footStatus.textContent = "加载失败";
+      }
+    }
+  }
+
+  function showLock(): void {
+    locked = true;
+    lockOverlay.classList.remove("hidden");
+    editor.disabled = true;
+    lockInput.value = "";
+    setTimeout(() => lockInput.focus(), 50);
+  }
+
+  async function doUnlock(): Promise<void> {
+    const ok = await api.unlock(lockInput.value);
+    if (ok) {
+      await load();
+    } else {
+      lockErr.textContent = "密码不对";
+      lockInput.select();
+    }
+  }
+  lockBtn.addEventListener("click", () => void doUnlock());
+  lockInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") void doUnlock();
+  });
+
+  function renderMenu(): void {
+    if (!note) return;
+    const colorBtns = NOTE_COLORS.map(
+      (c) => `<button class="swatch ${c.key === note!.color ? "on" : ""}" data-color="${c.key}" title="${c.name}" style="background:${c.light.paper}"></button>`,
+    ).join("");
+    const templates = editor.value.trim()
+      ? ""
+      : `<div class="menu-sep"></div><div class="menu-label">模板</div><div class="menu-tpl">${TEMPLATES.map(
+          (t) => `<button class="btn btn-sm" data-tpl="${t.key}">${t.name}</button>`,
+        ).join("")}</div>`;
+    menu.innerHTML = `
+      <div class="menu-label">颜色</div>
+      <div class="menu-swatches">${colorBtns}</div>
+      <div class="menu-sep"></div>
+      <div class="menu-row"><span>透明度</span><input type="range" min="0.35" max="1" step="0.01" value="${note.opacity}" data-act="opacity" /></div>
+      <div class="menu-row"><span>字号</span><span class="font-ctl"><button class="btn btn-sm" data-act="font-dec">A-</button><b>${note.font_size}</b><button class="btn btn-sm" data-act="font-inc">A+</button></span></div>
+      <div class="menu-sep"></div>
+      <div class="menu-label">提醒</div>
+      <div class="menu-row"><input type="datetime-local" class="menu-remind" value="${toLocalInputValue(note.remind_at)}" /><button class="btn btn-sm" data-act="remind-set">设置</button></div>
+      ${note.remind_at ? `<button class="btn btn-sm menu-wide" data-act="remind-clear">清除提醒</button>` : ""}
+      <div class="menu-sep"></div>
+      <div class="menu-label">标签（逗号分隔）</div>
+      <div class="menu-row"><input type="text" class="menu-tags" value="${escapeHtml(note.tags.join("，"))}" placeholder="工作，灵感" /><button class="btn btn-sm" data-act="tags-save">保存</button></div>
+      ${templates}
+      <div class="menu-sep"></div>
+      <div class="menu-grid">
+        <button class="menu-item" data-act="rename">重命名文件</button>
+        <button class="menu-item" data-act="hide">隐藏便签</button>
+        <button class="menu-item danger" data-act="delete">删除到回收站</button>
+      </div>`;
+  }
+
+  function openMenu(open: boolean): void {
+    menuOpen = open;
+    menu.classList.toggle("hidden", !open);
+    if (open) renderMenu();
+  }
+
+  async function patch(patch: Parameters<typeof api.updateNoteMeta>[1]): Promise<void> {
+    if (!note) return;
+    try {
+      const dto = await api.updateNoteMeta(id, patch);
+      note = { ...note, ...dto, content: editor.value };
+      applyVisual();
+      renderMenu();
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  // 顶部按钮
+  bar.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
+    if (!btn) return;
+    const act = btn.dataset.act;
+    if (act === "preview") setPreview(mode === "edit");
+    if (act === "pin" && note) void patch({ pinned: !note.pinned });
+    if (act === "menu") openMenu(!menuOpen);
+    if (act === "close") {
+      void save(true).then(() => api.hideNote(id));
+    }
+  });
+
+  // 菜单交互
+  menu.addEventListener("click", (e) => {
+    const t = e.target as HTMLElement;
+    const sw = t.closest("[data-color]") as HTMLElement | null;
+    if (sw) {
+      void patch({ color: sw.dataset.color });
+      return;
+    }
+    const tpl = t.closest("[data-tpl]") as HTMLElement | null;
+    if (tpl && note) {
+      editor.value = TEMPLATE_TEXT[tpl.dataset.tpl || ""] || "";
+      dirty = true;
+      updateFoot();
+      void save();
+      openMenu(false);
+      return;
+    }
+    const act = (t.closest("[data-act]") as HTMLElement | null)?.dataset.act;
+    if (!act || !note) return;
+    if (act === "font-dec") void patch({ font_size: Math.max(10, note.font_size - 1) });
+    if (act === "font-inc") void patch({ font_size: Math.min(40, note.font_size + 1) });
+    if (act === "remind-set") {
+      const input = menu.querySelector(".menu-remind") as HTMLInputElement;
+      if (!input.value) return;
+      void patch({ remind_at: new Date(input.value).toISOString() });
+      openMenu(false);
+    }
+    if (act === "remind-clear") {
+      void patch({ remind_at: "" });
+      openMenu(false);
+    }
+    if (act === "tags-save") {
+      const input = menu.querySelector(".menu-tags") as HTMLInputElement;
+      const tags = input.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+      void patch({ tags });
+    }
+    if (act === "rename") {
+      openMenu(false);
+      void (async () => {
+        const name = await modalPrompt({ title: "重命名文件", value: note!.id, placeholder: "文件名（不含 .md）" });
+        if (!name || name.trim() === note!.id) return;
+        try {
+          await save();
+          const dto = await api.renameNote(id, name.trim());
+          if (dto.id !== id) {
+            id = dto.id;
+            note = { ...note!, ...dto, content: editor.value };
+          }
+        } catch (err) {
+          void modalConfirm({ title: "重命名失败", message: String(err), confirmText: "知道了", cancelText: "关闭" });
+        }
+      })();
+    }
+    if (act === "hide") {
+      openMenu(false);
+      void save(true).then(() => api.hideNote(id));
+    }
+    if (act === "delete") {
+      openMenu(false);
+      void (async () => {
+        const ok = await modalConfirm({ title: "删除便签", message: "文件会移到系统回收站，可以从回收站还原。", confirmText: "删除", danger: true });
+        if (!ok) return;
+        try {
+          await api.deleteNote(id);
+        } catch (err) {
+          void modalConfirm({ title: "删除失败", message: String(err), confirmText: "知道了", cancelText: "关闭" });
+        }
+      })();
+    }
+  });
+
+  const debouncedOpacity = debounce((val: number) => {
+    void api.updateNoteMeta(id, { opacity: val }).catch(() => {});
+  }, 200);
+
+  menu.addEventListener("input", (e) => {
+    const t = e.target as HTMLElement;
+    if (t.matches('[data-act="opacity"]') && note) {
+      const val = Number((t as HTMLInputElement).value);
+      note.opacity = val;
+      applyNoteTheme(shell, note.color, val, settings!.theme);
+      debouncedOpacity(val);
+    }
+  });
+
+  // 点击菜单外关闭
+  document.addEventListener("pointerdown", (e) => {
+    if (!menuOpen) return;
+    const t = e.target as Node;
+    if (!menu.contains(t) && !bar.contains(t)) openMenu(false);
+  });
+
+  editor.addEventListener("input", () => {
+    dirty = true;
+    saveFailed = false;
+    if (note) note.word_count = Array.from(editor.value).filter((c) => !/\s/.test(c)).length;
+    updateFoot();
+    debouncedSave();
+  });
+  editor.addEventListener("blur", () => {
+    void save();
+  });
+
+  preview.addEventListener("click", (e) => {
+    const a = (e.target as HTMLElement).closest("a") as HTMLAnchorElement | null;
+    if (a && a.href) {
+      e.preventDefault();
+      void api.openUrl(a.href);
+    }
+  });
+  preview.addEventListener("dblclick", () => setPreview(false));
+
+  // 粘贴图片
+  editor.addEventListener("paste", (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgItem = items.find((it) => it.type.startsWith("image/"));
+    if (!imgItem) return;
+    const file = imgItem.getAsFile();
+    if (!file) return;
+    e.preventDefault();
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const ext = (file.type.split("/")[1] || "png").replace("jpeg", "jpg");
+        const data = String(reader.result || "");
+        const rel = await api.saveImage(id, data.split(",")[1] || data, ext);
+        const insert = `\n![图片](${rel})\n`;
+        const start = editor.selectionStart;
+        const end = editor.selectionEnd;
+        editor.value = editor.value.slice(0, start) + insert + editor.value.slice(end);
+        editor.selectionStart = editor.selectionEnd = start + insert.length;
+        dirty = true;
+        updateFoot();
+        void save();
+      } catch (err) {
+        console.error(err);
+      }
+    };
+    reader.readAsDataURL(file);
+  });
+
+  // 快捷键
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "e") {
+      e.preventDefault();
+      setPreview(mode === "edit");
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      void save(true);
+    } else if (e.key === "Escape" && menuOpen) {
+      openMenu(false);
+    }
+  });
+
+  // 关闭拦截：隐藏而不是销毁
+  await onCloseRequested(async () => {
+    await save(true);
+    await api.hideNote(id);
+  });
+
+  // 事件
+  await onEvent("flush-save", () => void save(true));
+  await onEvent("note-meta-changed", (payload) => {
+    if (payload?.id !== id || !note) return;
+    void api.getNote(id).then((dto) => {
+      if (!note) return;
+      note = {
+        ...note,
+        color: dto.color,
+        pinned: dto.pinned,
+        opacity: dto.opacity,
+        font_size: dto.font_size,
+        tags: dto.tags,
+        remind_at: dto.remind_at,
+        reminded: dto.reminded,
+      };
+      applyVisual();
+      if (!menuOpen) renderMenu();
+    }).catch(() => {});
+  });
+  await onEvent("settings-changed", (s: Settings) => {
+    settings = s;
+    applyVisual();
+  });
+  await onEvent("locked", () => showLock());
+  await onEvent("unlocked", () => void load());
+  await onEvent("reminders-fired", () => {
+    if (note) void api.getNote(id).then((dto) => {
+      if (note) note.reminded = dto.reminded;
+      applyVisual();
+    }).catch(() => {});
+  });
+
+  // 窗口位置保存与贴边收起
+  async function saveWindowState(): Promise<void> {
+    if (!note || collapsed || programmatic) return;
+    const rect = await currentRect();
+    if (!rect) return;
+    await api.setNoteWindowState(id, toWindowState(rect, { expanded_w: expandedW || null })).catch(() => {});
+  }
+  const debouncedSaveWin = debounce(() => void saveWindowState(), 350);
+
+  async function collapse(): Promise<void> {
+    if (collapsed || !settings?.dock_edge) return;
+    const rect = await currentRect();
+    const mon = await currentMonitorInfo();
+    if (!rect || !mon) return;
+    expandedW = rect.w;
+    expandedH = rect.h;
+    const cw = Math.round(30 * rect.scale);
+    const newX = dockSide === "left" ? mon.x : mon.x + mon.w - cw;
+    collapsed = true;
+    programmatic = true;
+    shell.classList.add("collapsed");
+    await setPhysicalSize(cw, rect.h);
+    await setPhysicalPos(newX, rect.y);
+    await api.updateNoteMeta(id, { collapsed: true }).catch(() => {});
+    window.setTimeout(() => (programmatic = false), 350);
+  }
+
+  async function expand(): Promise<void> {
+    if (!collapsed) return;
+    const rect = await currentRect();
+    const mon = await currentMonitorInfo();
+    if (!rect || !mon) return;
+    const w = expandedW || Math.round(280 * rect.scale);
+    const h = expandedH || rect.h;
+    const newX = dockSide === "left" ? mon.x : mon.x + mon.w - w;
+    collapsed = false;
+    programmatic = true;
+    shell.classList.remove("collapsed");
+    await setPhysicalSize(w, h);
+    await setPhysicalPos(newX, rect.y);
+    await api.updateNoteMeta(id, { collapsed: false }).catch(() => {});
+    window.setTimeout(() => (programmatic = false), 350);
+  }
+
+  async function checkDock(): Promise<void> {
+    if (!settings?.dock_edge || collapsed || programmatic) return;
+    const rect = await currentRect();
+    const mon = await currentMonitorInfo();
+    if (!rect || !mon) return;
+    const threshold = 8 * rect.scale;
+    if (rect.x <= mon.x + threshold) dockSide = "left";
+    else if (rect.x + rect.w >= mon.x + mon.w - threshold) dockSide = "right";
+    else dockSide = null;
+    if (dockSide) await collapse();
+  }
+
+  await onMoved(() => {
+    if (programmatic) return;
+    if (collapsed) return;
+    void checkDock().then(() => debouncedSaveWin());
+  });
+  await onResized(() => {
+    if (programmatic || collapsed) return;
+    debouncedSaveWin();
+  });
+
+  shell.addEventListener("mouseenter", () => {
+    if (collapsedTimer) window.clearTimeout(collapsedTimer);
+    if (collapsed) void expand();
+  });
+  shell.addEventListener("mouseleave", () => {
+    if (!dockSide || collapsed) return;
+    collapsedTimer = window.setTimeout(() => {
+      if (document.activeElement !== editor && !menuOpen) void collapse();
+    }, 500);
+  });
+
+  // 启动
+  const boot = await api.bootstrap().catch(() => null);
+  if (boot) {
+    settings = boot.settings;
+    locked = boot.locked;
+  }
+  if (locked) {
+    showLock();
+  } else {
+    await load();
+    setTimeout(() => editor.focus(), 60);
+  }
+  await windowReady(label);
+}

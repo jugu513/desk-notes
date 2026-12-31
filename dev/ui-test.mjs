@@ -1,0 +1,219 @@
+#!/usr/bin/env node
+// 浏览器 mock 交互测试：先 npm run build，再跑本脚本。
+import { spawn } from "node:child_process";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const PORT = 4173;
+const BASE = `http://127.0.0.1:${PORT}`;
+
+let failed = 0;
+const pass = (m) => console.log(`  ok  ${m}`);
+const fail = (m) => {
+  failed++;
+  console.error(`FAIL  ${m}`);
+};
+function check(cond, msg) {
+  cond ? pass(msg) : fail(msg);
+}
+
+async function waitServer() {
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(BASE + "/");
+      if (r.ok) return;
+    } catch {
+      /* retry */
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error("preview server not ready");
+}
+
+const server = spawn(join(ROOT, "node_modules/.bin/vite"), ["preview", "--port", String(PORT), "--strictPort", "--host", "127.0.0.1"], {
+  cwd: ROOT,
+  stdio: "ignore",
+});
+
+let browser;
+try {
+  await waitServer();
+  browser = await chromium.launch();
+  const ctx = await browser.newContext({ viewport: { width: 1100, height: 760 } });
+  const errors = [];
+  const attach = (page, name) => {
+    page.on("pageerror", (e) => errors.push(`${name}: ${e.message}`));
+    page.on("console", (m) => {
+      if (m.type() === "error") errors.push(`${name} console: ${m.text()}`);
+    });
+  };
+
+  // 1. 管理窗口
+  const page = await ctx.newPage();
+  attach(page, "manager");
+  await page.goto(`${BASE}/?view=manager`);
+  await page.waitForSelector(".note-item");
+  check((await page.locator(".note-item strong").first().textContent()) === "欢迎使用便签贴", "管理窗口加载示例便签");
+
+  // 新建便签（mock 关闭弹窗，直接看列表）
+  await page.evaluate(() => localStorage.setItem("notestick-mock-no-popup", "1"));
+  await page.click('[data-act="new-note"]');
+  await page.waitForTimeout(350);
+  await page.reload();
+  await page.waitForSelector(".note-item");
+  check((await page.locator(".note-item").count()) >= 2, "新建便签后列表增加");
+
+  const noteId = await page.evaluate(() => {
+    const s = JSON.parse(localStorage.getItem("notestick-mock-v1"));
+    return Object.values(s.notes).find((n) => n.content === "")?.id;
+  });
+  check(!!noteId, "新建便签已写入本地数据");
+
+  // 2. 便签窗口：编辑、保存、Markdown 预览、颜色、标签、提醒
+  const note = await ctx.newPage();
+  attach(note, "note");
+  await note.goto(`${BASE}/?view=note&id=${encodeURIComponent(noteId)}`);
+  await note.waitForSelector(".editor");
+  await note.fill(".editor", "# 测试便签\n\n- [x] 已完成\n**粗体** 内容");
+  await note.waitForTimeout(500);
+  check((await note.locator(".foot-count").textContent()).includes("字"), "字数统计显示");
+
+  await note.keyboard.press("Control+e");
+  await note.waitForSelector(".preview:not(.hidden)");
+  check((await note.locator(".preview h1").textContent()) === "测试便签", "Markdown 标题渲染");
+  check(await note.locator('.preview input.task-box[type="checkbox"]').isChecked(), "任务列表勾选框渲染");
+  check((await note.locator(".preview strong").textContent()) === "粗体", "粗体渲染");
+  await note.keyboard.press("Control+e");
+  await note.waitForSelector(".editor:not(.hidden)");
+
+  await note.click('[data-act="menu"]');
+  await note.waitForSelector(".note-menu:not(.hidden)");
+  await note.click('.note-menu [data-color="blue"]');
+  await note.waitForTimeout(150);
+  const rgb = await note.evaluate(() => document.querySelector(".note-shell").style.getPropertyValue("--paper-rgb"));
+  check(rgb === "214, 235, 255", "切换贴纸颜色生效");
+
+  await note.fill(".menu-tags", "工作，测试");
+  await note.click('.note-menu [data-act="tags-save"]');
+  await note.waitForTimeout(150);
+  const saved = await note.evaluate((id) => JSON.parse(localStorage.getItem("notestick-mock-v1")).notes[id], noteId);
+  check(saved.color === "blue", "颜色写入元信息");
+  check(saved.tags.includes("工作") && saved.tags.includes("测试"), "标签写入元信息");
+
+  const remindLocal = await note.evaluate(() => {
+    const d = new Date(Date.now() + 2 * 3600 * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  });
+  await note.fill(".menu-remind", remindLocal);
+  await note.click('.note-menu [data-act="remind-set"]');
+  await note.waitForTimeout(150);
+  const afterRemind = await note.evaluate((id) => JSON.parse(localStorage.getItem("notestick-mock-v1")).notes[id], noteId);
+  check(!!afterRemind.remind_at, "设置提醒写入元信息");
+  check((await note.locator(".note-remind-badge").getAttribute("class")).indexOf("hidden") === -1, "便签显示提醒标记");
+
+  await note.close();
+
+  // 3. 管理窗口：搜索、标签筛选、日程、日历、倒计时
+  await page.reload();
+  await page.waitForSelector(".note-item");
+  check((await page.locator(".note-item").count()) === 2, "管理窗口显示两张便签");
+  check((await page.locator(".tag-row .chip").allTextContents()).includes("工作"), "标签筛选条出现");
+
+  await page.fill("#note-search", "粗体");
+  await page.waitForTimeout(400);
+  check((await page.locator(".note-item").count()) === 1, "全文搜索命中正文");
+  await page.fill("#note-search", "");
+  await page.waitForTimeout(400);
+
+  await page.click('.tag-row .chip:has-text("工作")');
+  await page.waitForTimeout(350);
+  check((await page.locator(".note-item").count()) === 1, "标签筛选生效");
+  await page.click('.tag-row .chip:has-text("全部")');
+  await page.waitForTimeout(300);
+
+  await page.click('.nav-item[data-tab="schedule"]');
+  await page.waitForSelector(".sched-item");
+  check((await page.locator(".sched-item strong").first().textContent()) === "测试便签", "日程页显示提醒便签");
+
+  await page.click('.nav-item[data-tab="calendar"]');
+  await page.waitForSelector(".cal-grid");
+  check((await page.locator(".cal-grid .cal-cell:not(.blank)").count()) >= 28, "日历渲染当月格子");
+  await page.click(".cal-cell.today");
+  await page.waitForTimeout(100);
+  const beforeCount = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem("notestick-mock-v1")).notes).length);
+  await page.click('[data-act="new-on-date"]');
+  await page.waitForTimeout(500);
+  const afterCount = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem("notestick-mock-v1")).notes).length);
+  check(afterCount === beforeCount + 1, "日历点日期新建便签");
+
+  await page.click('.nav-item[data-tab="countdown"]');
+  await page.waitForSelector(".cd-list");
+  await page.click('[data-act="new-cd"]');
+  await page.waitForSelector(".modal-form");
+  await page.fill(".in-title", "春节");
+  await page.fill(".in-date", "2027-02-06");
+  await page.click('.modal-form [data-v="save"]');
+  await page.waitForTimeout(300);
+  check((await page.locator(".cd-item strong").allTextContents()).includes("春节"), "新建倒计时");
+
+  // 4. 设置窗口
+  const settings = await ctx.newPage();
+  attach(settings, "settings");
+  await settings.goto(`${BASE}/?view=settings`);
+  await settings.waitForSelector(".panel");
+  await settings.click('.nav-item[data-tab="appearance"]');
+  await settings.waitForSelector("#theme-seg");
+  await settings.click('[data-theme="dark"]');
+  await settings.waitForTimeout(200);
+  check((await settings.evaluate(() => document.documentElement.dataset.theme)) === "dark", "切换深色主题");
+  await settings.click('[data-theme="light"]');
+  await settings.waitForTimeout(200);
+
+  await settings.click('.nav-item[data-tab="data"]');
+  await settings.waitForSelector(".usage-grid");
+  check((await settings.locator(".path-list code").first().textContent()).includes("便签贴"), "数据页显示路径");
+  await settings.click("#backup-now");
+  await settings.waitForTimeout(200);
+
+  await settings.click('.nav-item[data-tab="about"]');
+  await settings.waitForSelector(".qr-row img");
+  const imgOk = await settings.evaluate(() => Array.from(document.querySelectorAll(".qr-row img")).every((i) => i.complete && i.naturalWidth > 0));
+  check(imgOk, "关于页收款码加载");
+  check((await settings.locator(".log-item").count()) >= 1, "关于页更新日志");
+
+  // 5. 应用锁
+  await settings.click('.nav-item[data-tab="data"]');
+  await settings.waitForSelector("#lock-pw");
+  await settings.fill("#lock-pw", "1234");
+  await settings.click("#enable-lock");
+  await settings.waitForSelector(".lock-screen:not(.hidden)");
+  check(true, "启用应用锁后立即锁定");
+  await settings.fill(".lock-input", "0000");
+  await settings.click(".lock-btn");
+  await settings.waitForTimeout(150);
+  check((await settings.locator(".lock-err").textContent()) === "密码不对", "错误密码被拒绝");
+  await settings.fill(".lock-input", "1234");
+  await settings.click(".lock-btn");
+  await settings.waitForSelector(".lock-screen.hidden", { state: "attached" });
+  await settings.waitForTimeout(300);
+  await settings.click('.nav-item[data-tab="data"]');
+  await settings.waitForSelector("#disable-lock");
+  await settings.click("#disable-lock");
+  await settings.waitForTimeout(250);
+  const lockDisabled = await settings.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).settings.lock.enabled === false);
+  check(lockDisabled, "关闭应用锁");
+
+  // 6. 控制台错误
+  check(errors.length === 0, `页面无报错${errors.length ? "：" + errors.slice(0, 5).join(" | ") : ""}`);
+} catch (e) {
+  fail(String(e && e.stack ? e.stack : e));
+} finally {
+  if (browser) await browser.close();
+  server.kill();
+}
+
+console.log(failed ? `\n${failed} 项未通过` : "\n全部通过");
+process.exit(failed ? 1 : 0);

@@ -1,0 +1,478 @@
+import type * as T from "./types";
+
+const KEY = "notestick-mock-v1";
+const PW_KEY = "notestick-mock-pw";
+
+interface MockState {
+  notes: Record<string, T.NoteDto>;
+  settings: T.Settings;
+  countdowns: T.CountdownDto[];
+  images: Record<string, string>;
+  locked: boolean;
+}
+
+const listeners = new Map<string, Set<(p: any) => void>>();
+
+function emit(name: string, payload: any = null): void {
+  listeners.get(name)?.forEach((cb) => {
+    try {
+      cb(payload);
+    } catch (e) {
+      console.error(e);
+    }
+  });
+}
+
+export function mockListen(name: string, cb: (p: any) => void): () => void {
+  if (!listeners.has(name)) listeners.set(name, new Set());
+  listeners.get(name)!.add(cb);
+  return () => listeners.get(name)?.delete(cb);
+}
+
+function nowIso(): string {
+  const d = new Date();
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? "+" : "-";
+  const pad = (n: number) => String(Math.floor(Math.abs(n))).padStart(2, "0");
+  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+  return `${local}${sign}${pad(off / 60)}:${pad(off % 60)}`;
+}
+
+function defaultSettings(): T.Settings {
+  return {
+    version: 1,
+    theme: "system",
+    default_color: "yellow",
+    default_opacity: 0.94,
+    default_pinned: true,
+    default_size: [280, 300],
+    default_font_size: 15,
+    autostart: true,
+    dock_edge: true,
+    hotkey_new: "Ctrl+Alt+N",
+    hotkey_toggle_all: "Ctrl+Alt+H",
+    hotkey_manager: "Ctrl+Alt+M",
+    data_dir: "",
+    backup_keep: 10,
+    last_backup: null,
+    lock: { enabled: false, salt: "", hash: "" },
+  };
+}
+
+function noteTitle(content: string): string {
+  const line = content.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 0) || "";
+  let t = line.replace(/^#+\s*/, "").trim();
+  t = t.replace(/^(-\s*\[[ xX]\]|[-*>])\s*/, "").trim();
+  if (!t) return "空便签";
+  return t.length > 40 ? t.slice(0, 40) + "…" : t;
+}
+
+function notePreview(content: string): string {
+  const lines = content.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const flat = lines.slice(1).join(" ").replace(/[*_`#>]/g, "").replace(/!\[|\]\(/g, " ").replace(/\s+/g, " ").trim();
+  return flat.length > 100 ? flat.slice(0, 100) + "…" : flat;
+}
+
+function wc(content: string): number {
+  return Array.from(content).filter((c) => !/\s/.test(c)).length;
+}
+
+function listItem(n: T.NoteDto): T.NoteListItem {
+  const { content: _c, opacity: _o, font_size: _f, collapsed: _co, window: _w, ...rest } = n;
+  return rest;
+}
+
+function seedState(): MockState {
+  const now = nowIso();
+  const content = "# 欢迎使用便签贴\n\n- 直接输入文字，自动保存\n- `Ctrl+E` 切换 Markdown 预览\n- 右上角 ⋯ 换颜色、调透明度、设提醒\n- 拖到屏幕左右边缘会自动收起\n\n- [ ] 试试点开管理窗口搜一搜\n- [ ] 建一个倒计时看看";
+  const id = "20261231-193000";
+  const note: T.NoteDto = {
+    id,
+    content,
+    title: noteTitle(content),
+    preview: notePreview(content),
+    created_at: now,
+    updated_at: now,
+    color: "yellow",
+    pinned: true,
+    opacity: 0.94,
+    font_size: 15,
+    tags: ["示例"],
+    remind_at: null,
+    reminded: false,
+    visible: true,
+    collapsed: false,
+    window: null,
+    word_count: wc(content),
+  };
+  const cd: T.CountdownDto = {
+    id: "cd-20261231-193000",
+    title: "新年",
+    date: "2027-01-01",
+    mode: "countdown",
+    color: "pink",
+    on_desktop: false,
+    window: null,
+    created_at: now,
+    days: 1,
+  };
+  return { notes: { [id]: note }, settings: defaultSettings(), countdowns: [cd], images: {}, locked: false };
+}
+
+function load(): MockState {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as MockState;
+      parsed.settings = { ...defaultSettings(), ...parsed.settings };
+      return parsed;
+    }
+  } catch {
+    /* ignore */
+  }
+  const s = seedState();
+  save(s);
+  return s;
+}
+
+function save(s: MockState): void {
+  localStorage.setItem(KEY, JSON.stringify(s));
+}
+
+function daysOf(date: string): number {
+  const target = new Date(date + "T00:00:00");
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return Math.round((target.getTime() - today.getTime()) / 86400000);
+}
+
+const templates: Record<string, string> = {
+  meeting: "## 会议纪要\n\n- 时间：\n- 参会人：\n\n### 议题\n\n1. \n\n### 结论\n\n- \n\n### 待办\n\n- [ ] \n",
+  todo: "## 待办\n\n- [ ] \n- [ ] \n- [ ] \n",
+  shopping: "## 购物清单\n\n- [ ] \n- [ ] \n- [ ] \n",
+  week: "## 本周计划\n\n### 重要的事\n\n- [ ] \n\n### 其他\n\n- [ ] \n",
+};
+
+export async function mockInvoke(cmd: string, args: Record<string, any>): Promise<any> {
+  const s = load();
+  const requireUnlocked = () => {
+    if (s.locked) throw new Error("已锁定");
+  };
+  switch (cmd) {
+    case "bootstrap": {
+      return {
+        settings: s.settings,
+        notes: s.locked ? [] : Object.values(s.notes).map(listItem),
+        countdowns: s.locked ? [] : s.countdowns,
+        paths: mockPaths(),
+        version: "0.1.0",
+        locked: s.locked,
+      } satisfies T.Bootstrap;
+    }
+    case "list_notes":
+      return s.locked ? [] : Object.values(s.notes).map(listItem);
+    case "search_notes": {
+      if (s.locked) return [];
+      const q = String(args.query || "").trim().toLowerCase();
+      const tag = args.tag ? String(args.tag) : "";
+      return Object.values(s.notes)
+        .filter((n) => (!tag || n.tags.includes(tag)) && (!q || n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q) || n.tags.some((t) => t.toLowerCase().includes(q))))
+        .map(listItem);
+    }
+    case "get_note": {
+      requireUnlocked();
+      const n = s.notes[args.id];
+      if (!n) throw new Error("便签不存在");
+      return n;
+    }
+    case "create_note": {
+      requireUnlocked();
+      let id = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
+      const base = `${id.slice(0, 8)}-${id.slice(8, 14)}`;
+      id = base;
+      let i = 2;
+      while (s.notes[id]) id = `${base}-${i++}`;
+      let content = args.content;
+      if (content == null) {
+        if (args.template && templates[args.template]) content = templates[args.template];
+        else content = "";
+      }
+      const now = nowIso();
+      const n: T.NoteDto = {
+        id,
+        content,
+        title: noteTitle(content),
+        preview: notePreview(content),
+        created_at: now,
+        updated_at: now,
+        color: args.color || s.settings.default_color,
+        pinned: s.settings.default_pinned,
+        opacity: s.settings.default_opacity,
+        font_size: s.settings.default_font_size,
+        tags: [],
+        remind_at: null,
+        reminded: false,
+        visible: true,
+        collapsed: false,
+        window: null,
+        word_count: wc(content),
+      };
+      s.notes[id] = n;
+      save(s);
+      emit("notes-changed");
+      return n;
+    }
+    case "save_note": {
+      requireUnlocked();
+      const n = s.notes[args.id];
+      if (!n) throw new Error("便签不存在");
+      n.content = String(args.content ?? "");
+      n.title = noteTitle(n.content);
+      n.preview = notePreview(n.content);
+      n.word_count = wc(n.content);
+      n.updated_at = nowIso();
+      save(s);
+      emit("note-saved", { id: n.id });
+      return n;
+    }
+    case "update_note_meta": {
+      requireUnlocked();
+      const n = s.notes[args.id];
+      if (!n) throw new Error("便签不存在");
+      const p: T.NoteMetaPatch = args.patch || {};
+      if (p.color !== undefined) n.color = p.color;
+      if (p.pinned !== undefined) n.pinned = p.pinned;
+      if (p.opacity !== undefined) n.opacity = Math.min(1, Math.max(0.3, p.opacity));
+      if (p.font_size !== undefined) n.font_size = Math.min(40, Math.max(10, p.font_size));
+      if (p.tags !== undefined) n.tags = Array.from(new Set(p.tags.map((t) => t.trim()).filter(Boolean))).sort();
+      if (p.remind_at !== undefined) {
+        n.remind_at = p.remind_at.trim() || null;
+        n.reminded = false;
+      }
+      if (p.visible !== undefined) n.visible = p.visible;
+      if (p.collapsed !== undefined) n.collapsed = p.collapsed;
+      save(s);
+      emit("note-meta-changed", { id: n.id });
+      emit("notes-changed");
+      return n;
+    }
+    case "set_note_window_state":
+      return null;
+    case "hide_note": {
+      const n = s.notes[args.id];
+      if (n) {
+        n.visible = false;
+        save(s);
+        emit("notes-changed");
+      }
+      return null;
+    }
+    case "open_note": {
+      const n = s.notes[args.id];
+      if (n) {
+        n.visible = true;
+        save(s);
+        emit("notes-changed");
+      }
+      return null;
+    }
+    case "show_all_notes": {
+      Object.values(s.notes).forEach((n) => (n.visible = true));
+      save(s);
+      emit("notes-changed");
+      return null;
+    }
+    case "hide_all_notes": {
+      Object.values(s.notes).forEach((n) => (n.visible = false));
+      save(s);
+      emit("notes-changed");
+      return null;
+    }
+    case "toggle_all_notes": {
+      const any = Object.values(s.notes).some((n) => n.visible);
+      Object.values(s.notes).forEach((n) => (n.visible = !any));
+      save(s);
+      emit("notes-changed");
+      return !any;
+    }
+    case "delete_note": {
+      requireUnlocked();
+      delete s.notes[args.id];
+      save(s);
+      emit("notes-changed");
+      return null;
+    }
+    case "rename_note": {
+      requireUnlocked();
+      const old = s.notes[args.id];
+      if (!old) throw new Error("便签不存在");
+      const base = String(args.newName || "未命名").trim().replace(/[<>:"/\\|?*]/g, "") || "未命名";
+      let id = base;
+      let i = 2;
+      while (id !== old.id && s.notes[id]) id = `${base}-${i++}`;
+      if (id !== old.id) {
+        delete s.notes[old.id];
+        old.id = id;
+        s.notes[id] = old;
+        save(s);
+        emit("notes-changed");
+      }
+      return old;
+    }
+    case "window_ready":
+    case "set_countdown_window_state":
+      return null;
+    case "take_manager_tab":
+      return new URLSearchParams(location.search).get("tab");
+    case "get_settings":
+      return s.settings;
+    case "save_settings": {
+      const old = s.settings;
+      s.settings = { ...s.settings, ...args.settings, lock: old.lock, last_backup: old.last_backup, data_dir: old.data_dir };
+      save(s);
+      emit("settings-changed", s.settings);
+      return s.settings;
+    }
+    case "get_hotkey_errors":
+      return [];
+    case "set_data_dir":
+      throw new Error("浏览器预览不支持修改数据目录");
+    case "set_lock": {
+      const enabled = Boolean(args.enabled);
+      if (enabled) {
+        const pw = args.password || localStorage.getItem(PW_KEY);
+        if (!pw) throw new Error("密码不能为空");
+        localStorage.setItem(PW_KEY, pw);
+        s.settings.lock = { enabled: true, salt: "mock", hash: "mock" };
+      } else {
+        localStorage.removeItem(PW_KEY);
+        s.settings.lock = { enabled: false, salt: "", hash: "" };
+      }
+      s.locked = enabled;
+      save(s);
+      emit(enabled ? "locked" : "unlocked");
+      emit("settings-changed", s.settings);
+      return s.settings;
+    }
+    case "unlock": {
+      const ok = !s.settings.lock.enabled || String(args.password || "") === localStorage.getItem(PW_KEY);
+      if (ok) {
+        s.locked = false;
+        save(s);
+        emit("unlocked");
+      }
+      return ok;
+    }
+    case "lock_now":
+      if (s.settings.lock.enabled) {
+        s.locked = true;
+        save(s);
+        emit("locked");
+      }
+      return null;
+    case "is_locked":
+      return s.locked;
+    case "list_countdowns":
+      return s.locked ? [] : s.countdowns.map((c) => ({ ...c, days: daysOf(c.date) }));
+    case "save_countdown": {
+      requireUnlocked();
+      const inp: T.CountdownInput = args.input;
+      if (!inp.title.trim()) throw new Error("标题不能为空");
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.date)) throw new Error("日期格式应为 YYYY-MM-DD");
+      let item = s.countdowns.find((c) => c.id === inp.id);
+      if (item) {
+        Object.assign(item, { title: inp.title.trim(), date: inp.date, mode: inp.mode === "elapsed" ? "elapsed" : "countdown", color: inp.color, on_desktop: inp.on_desktop, days: daysOf(inp.date) });
+      } else {
+        const id = `cd-${Date.now()}`;
+        item = { id, title: inp.title.trim(), date: inp.date, mode: inp.mode === "elapsed" ? "elapsed" : "countdown", color: inp.color, on_desktop: inp.on_desktop, window: null, created_at: nowIso(), days: daysOf(inp.date) };
+        s.countdowns.push(item);
+      }
+      save(s);
+      emit("countdowns-changed");
+      return item;
+    }
+    case "delete_countdown": {
+      requireUnlocked();
+      s.countdowns = s.countdowns.filter((c) => c.id !== args.id);
+      save(s);
+      emit("countdowns-changed");
+      return null;
+    }
+    case "set_countdown_desktop": {
+      const item = s.countdowns.find((c) => c.id === args.id);
+      if (item) {
+        item.on_desktop = Boolean(args.onDesktop);
+        save(s);
+        emit("countdowns-changed");
+      }
+      return null;
+    }
+    case "save_image": {
+      const ext = args.ext || "png";
+      const path = `images/${args.noteId}-${Date.now()}.${ext}`;
+      s.images[path] = String(args.data).startsWith("data:") ? args.data : `data:image/${ext};base64,${args.data}`;
+      save(s);
+      return path;
+    }
+    case "read_image":
+      return s.images[args.path] || "";
+    case "data_usage": {
+      const raw = JSON.stringify(s);
+      const notesBytes = Object.values(s.notes).reduce((a, n) => a + n.content.length, 0);
+      const backupsBytes = Math.max(0, (s.settings.last_backup ? 1 : 0) * 1024);
+      return {
+        paths: mockPaths(),
+        data_bytes: raw.length,
+        notes_bytes: notesBytes,
+        images_bytes: JSON.stringify(s.images).length,
+        backups_bytes: backupsBytes,
+        backup_count: s.settings.last_backup ? 1 : 0,
+        webview_bytes: 0,
+        program_bytes: 0,
+        note_count: Object.keys(s.notes).length,
+      } satisfies T.DataUsage;
+    }
+    case "backup_now":
+      s.settings.last_backup = nowIso();
+      save(s);
+      emit("data-changed");
+      return "（浏览器预览）备份已完成";
+    case "clear_backups":
+      s.settings.last_backup = null;
+      save(s);
+      emit("data-changed");
+      return null;
+    case "clear_webview_cache":
+      return 0;
+    case "open_folder":
+      return null;
+    case "export_notes":
+      return "便签贴-导出.zip";
+    case "import_path":
+      return { imported: 0, skipped: 0 };
+    case "open_url":
+      window.open(args.url, "_blank", "noopener");
+      return null;
+    case "open_settings":
+      if (localStorage.getItem("notestick-mock-no-popup") !== "1") {
+        window.open("/?view=settings", "settings", "width=860,height=720");
+      }
+      return null;
+    case "quit_app":
+    case "uninstall_app":
+      return null;
+    default:
+      throw new Error(`mock 未实现命令：${cmd}`);
+  }
+}
+
+function mockPaths(): T.PathsInfo {
+  return {
+    root_dir: "%APPDATA%\\便签贴",
+    data_dir: "%APPDATA%\\便签贴",
+    notes_dir: "%APPDATA%\\便签贴\\notes",
+    backups_dir: "%APPDATA%\\便签贴\\backups",
+    program_dir: "%LOCALAPPDATA%\\Programs\\便签贴",
+    webview_dir: "%LOCALAPPDATA%\\com.notestick.app",
+  };
+}
