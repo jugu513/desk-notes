@@ -47,6 +47,36 @@ fn default_backup_keep() -> u32 {
 fn default_mode() -> String {
     "countdown".into()
 }
+fn default_repeat() -> String {
+    "none".into()
+}
+fn default_hotkey_quick() -> String {
+    "Ctrl+Alt+Q".into()
+}
+
+/// AI 设置：默认用内置免费模型（讯飞星火 lite），接口地址 / 模型 / 密钥留空就用内置。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AiSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub api_key: String,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            base_url: String::new(),
+            model: String::new(),
+            api_key: String::new(),
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct WindowState {
@@ -161,6 +191,10 @@ pub struct Settings {
     pub last_backup: Option<String>,
     #[serde(default)]
     pub lock: LockConfig,
+    #[serde(default)]
+    pub ai: AiSettings,
+    #[serde(default = "default_hotkey_quick")]
+    pub hotkey_quick: String,
 }
 
 impl Default for Settings {
@@ -182,6 +216,8 @@ impl Default for Settings {
             backup_keep: default_backup_keep(),
             last_backup: None,
             lock: LockConfig::default(),
+            ai: AiSettings::default(),
+            hotkey_quick: default_hotkey_quick(),
         }
     }
 }
@@ -202,6 +238,9 @@ pub struct Countdown {
     pub window: Option<WindowState>,
     #[serde(default)]
     pub created_at: String,
+    /// none / yearly（每年同一天重复）
+    #[serde(default = "default_repeat")]
+    pub repeat: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -281,6 +320,7 @@ pub struct CountdownDto {
     pub window: Option<WindowState>,
     pub created_at: String,
     pub days: i64,
+    pub repeat: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -328,12 +368,22 @@ pub struct CountdownInput {
     pub color: String,
     #[serde(default)]
     pub on_desktop: bool,
+    #[serde(default)]
+    pub repeat: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
 pub struct ImportResult {
     pub imported: usize,
     pub skipped: usize,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct HistoryItem {
+    /// 快照编号，格式 20270101-120000-123
+    pub at: String,
+    pub size: u64,
+    pub preview: String,
 }
 
 pub fn valid_color(c: &str) -> String {

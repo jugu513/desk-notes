@@ -299,6 +299,91 @@ impl Store {
         write_json(&self.data_dir.join("meta.json"), &self.meta)
     }
 
+    /// 历史版本目录：notes/.history/<id>/
+    pub fn history_dir(&self, id: &str) -> PathBuf {
+        self.notes_dir().join(".history").join(id)
+    }
+
+    /// 保存前把旧内容留一份快照，每张便签最多留 10 份。
+    pub fn push_history(&self, id: &str, content: &str) -> Result<(), String> {
+        if !valid_id(id) {
+            return Err("便签编号无效".into());
+        }
+        let dir = self.history_dir(id);
+        fs::create_dir_all(&dir).map_err(|e| format!("创建历史目录失败: {e}"))?;
+        let at = Local::now().format("%Y%m%d-%H%M%S%3f").to_string();
+        write_atomic(&dir.join(format!("{at}.md")), content.as_bytes())?;
+        let mut names: Vec<String> = fs::read_dir(&dir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| {
+                        let n = e.file_name().to_string_lossy().to_string();
+                        if n.ends_with(".md") {
+                            Some(n.trim_end_matches(".md").to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names.reverse();
+        for old in names.into_iter().skip(10) {
+            let _ = fs::remove_file(dir.join(format!("{old}.md")));
+        }
+        Ok(())
+    }
+
+    pub fn list_history(&self, id: &str) -> Vec<HistoryItem> {
+        if !valid_id(id) {
+            return Vec::new();
+        }
+        let dir = self.history_dir(id);
+        let mut items: Vec<HistoryItem> = fs::read_dir(&dir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().to_string();
+                        let at = name.strip_suffix(".md")?.to_string();
+                        if !at.chars().all(|c| c.is_ascii_digit() || c == '-') {
+                            return None;
+                        }
+                        let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                        let content = fs::read_to_string(e.path()).unwrap_or_default();
+                        let preview: String = content
+                            .lines()
+                            .map(|l| l.trim())
+                            .find(|l| !l.is_empty())
+                            .unwrap_or("")
+                            .chars()
+                            .take(40)
+                            .collect();
+                        Some(HistoryItem { at, size, preview })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        items.sort_by(|a, b| b.at.cmp(&a.at));
+        items
+    }
+
+    pub fn history_content(&self, id: &str, at: &str) -> Result<String, String> {
+        if !valid_id(id) || at.is_empty() || !at.chars().all(|c| c.is_ascii_digit() || c == '-') {
+            return Err("历史版本编号无效".into());
+        }
+        let path = self.history_dir(id).join(format!("{at}.md"));
+        if !path.is_file() {
+            return Err("历史版本不存在".into());
+        }
+        fs::read_to_string(&path).map_err(|e| format!("读取历史版本失败: {e}"))
+    }
+
+    pub fn restore_history(&mut self, id: &str, at: &str) -> Result<NoteDto, String> {
+        let content = self.history_content(id, at)?;
+        self.save_note(id, &content)
+    }
+
     pub fn save_countdowns_file(&self) -> Result<(), String> {
         write_json(&self.data_dir.join("countdowns.json"), &self.countdowns)
     }
@@ -467,6 +552,11 @@ impl Store {
     pub fn save_note(&mut self, id: &str, content: &str) -> Result<NoteDto, String> {
         if !valid_id(id) || !self.note_exists(id) {
             return Err("便签不存在".into());
+        }
+        if let Ok(old) = fs::read_to_string(self.note_path(id)) {
+            if old != content && !old.is_empty() {
+                let _ = self.push_history(id, &old);
+            }
         }
         write_atomic(&self.note_path(id), content.as_bytes())?;
         let now = now_str();
@@ -657,11 +747,25 @@ impl Store {
         s.default_size[0] = s.default_size[0].clamp(180, 1200);
         s.default_size[1] = s.default_size[1].clamp(140, 1200);
         s.backup_keep = s.backup_keep.clamp(1, 100);
-        for hk in [&mut s.hotkey_new, &mut s.hotkey_toggle_all, &mut s.hotkey_manager] {
+        for hk in [&mut s.hotkey_new, &mut s.hotkey_toggle_all, &mut s.hotkey_manager, &mut s.hotkey_quick] {
             *hk = hk.trim().to_string();
             if hk.is_empty() {
                 return Err("热键不能为空".into());
             }
+        }
+        s.ai.base_url = s.ai.base_url.trim().trim_end_matches('/').to_string();
+        if !s.ai.base_url.is_empty()
+            && !(s.ai.base_url.starts_with("http://") || s.ai.base_url.starts_with("https://"))
+        {
+            return Err("AI 接口地址要以 http:// 或 https:// 开头".into());
+        }
+        s.ai.model = s.ai.model.trim().to_string();
+        if s.ai.model.chars().count() > 60 {
+            return Err("AI 模型名太长，最多 60 个字符".into());
+        }
+        s.ai.api_key = s.ai.api_key.trim().to_string();
+        if s.ai.api_key.chars().count() > 200 {
+            return Err("AI 密钥太长".into());
         }
         self.settings = s;
         self.save_settings_file()?;
@@ -785,7 +889,13 @@ impl Store {
             Self::zip_add_dir(&mut zw, "images", &self.images_dir())?;
             Self::zip_add_file(&mut zw, "meta.json", &self.data_dir.join("meta.json"))?;
             Self::zip_add_file(&mut zw, "countdowns.json", &self.data_dir.join("countdowns.json"))?;
-            Self::zip_add_file(&mut zw, "settings.json", &self.root_dir.join("settings.json"))?;
+            // 备份里的设置不带 AI 密钥
+            let mut masked = self.settings.clone();
+            masked.ai.api_key.clear();
+            let settings_bytes = serde_json::to_vec(&masked).map_err(|e| format!("序列化失败: {e}"))?;
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("settings.json", opts).map_err(|e| format!("打包失败: {e}"))?;
+            zw.write_all(&settings_bytes).map_err(|e| format!("打包失败: {e}"))?;
             zw.finish().map_err(|e| format!("打包失败: {e}"))?;
         }
         fs::rename(&tmp, &path).map_err(|e| format!("保存备份失败: {e}"))?;
@@ -1074,6 +1184,46 @@ impl Store {
         (target - today).num_days()
     }
 
+    /// 周年重复：倒数模式算到下一次纪念日，正数模式算最近一次纪念日过了多少天。
+    pub fn countdown_days_with(&self, date: &str, repeat: &str, mode: &str) -> i64 {
+        let Ok(base) = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d") else {
+            return 0;
+        };
+        if repeat != "yearly" {
+            return self.countdown_days(date);
+        }
+        let today = Local::now().date_naive();
+        let with_year = |year: i32| -> Option<NaiveDate> {
+            let month = base.format("%m").to_string().parse::<u32>().ok()?;
+            let day = base.format("%d").to_string().parse::<u32>().ok()?;
+            let first = NaiveDate::from_ymd_opt(year, month, 1)?;
+            let next_month = if month == 12 {
+                NaiveDate::from_ymd_opt(year + 1, 1, 1)?
+            } else {
+                NaiveDate::from_ymd_opt(year, month + 1, 1)?
+            };
+            let last_day = (next_month - first).num_days() as u32;
+            NaiveDate::from_ymd_opt(year, month, day.min(last_day))
+        };
+        let mut y = today.format("%Y").to_string().parse::<i32>().unwrap_or(2026);
+        if mode == "elapsed" {
+            let mut cand = with_year(y).unwrap_or(today);
+            if cand > today {
+                if let Some(prev) = with_year(y - 1) {
+                    cand = prev;
+                }
+            }
+            (cand - today).num_days()
+        } else {
+            let mut cand = with_year(y).unwrap_or(today);
+            if cand < today {
+                y += 1;
+                cand = with_year(y).unwrap_or(cand);
+            }
+            (cand - today).num_days()
+        }
+    }
+
     fn countdown_dto(&self, c: &Countdown) -> CountdownDto {
         CountdownDto {
             id: c.id.clone(),
@@ -1084,7 +1234,8 @@ impl Store {
             on_desktop: c.on_desktop,
             window: c.window.clone(),
             created_at: c.created_at.clone(),
-            days: self.countdown_days(&c.date),
+            days: self.countdown_days_with(&c.date, &c.repeat, &c.mode),
+            repeat: if c.repeat == "yearly" { "yearly".into() } else { "none".into() },
         }
     }
 
@@ -1105,6 +1256,10 @@ impl Store {
         }
         let mode = if input.mode == "elapsed" { "elapsed" } else { "countdown" }.to_string();
         let color = valid_color(&input.color);
+        let repeat = match input.repeat.as_deref() {
+            Some("yearly") => "yearly".to_string(),
+            _ => "none".to_string(),
+        };
         let cd = if let Some(id) = input.id {
             let item = self
                 .countdowns
@@ -1117,6 +1272,7 @@ impl Store {
             item.mode = mode;
             item.color = color;
             item.on_desktop = input.on_desktop;
+            item.repeat = repeat;
             item.clone()
         } else {
             let item = Countdown {
@@ -1128,6 +1284,7 @@ impl Store {
                 on_desktop: input.on_desktop,
                 window: None,
                 created_at: now_str(),
+                repeat,
             };
             self.countdowns.items.push(item.clone());
             item
@@ -1327,6 +1484,7 @@ mod tests {
                 mode: "countdown".into(),
                 color: "green".into(),
                 on_desktop: true,
+                repeat: None,
             })
             .unwrap();
         assert_eq!(dto.days, 10);
@@ -1339,11 +1497,46 @@ mod tests {
                 mode: "countdown".into(),
                 color: "green".into(),
                 on_desktop: false,
+                repeat: None,
             })
             .is_err());
         store.set_countdown_desktop(&dto.id, false).unwrap();
         store.delete_countdown(&dto.id).unwrap();
         assert!(store.list_countdowns().is_empty());
+    }
+
+    #[test]
+    fn countdown_yearly_repeat() {
+        let (_dir, store) = new_store();
+        let today = Local::now().date_naive();
+        // 去年今天的日期，周年倒数应为 0 或正数（下一次纪念日）
+        let past = format!("{}-{:02}-{:02}", today.format("%Y").to_string().parse::<i32>().unwrap() - 1, today.format("%m"), today.format("%d"));
+        let next = store.countdown_days_with(&past, "yearly", "countdown");
+        assert!(next >= 0 && next <= 366);
+        let elapsed = store.countdown_days_with(&past, "yearly", "elapsed");
+        assert!(elapsed <= 0 && elapsed >= -366);
+        // 非重复时按原始日期算，去年今天应为负
+        assert!(store.countdown_days_with(&past, "none", "countdown") < -300);
+    }
+
+    #[test]
+    fn history_snapshot_and_restore() {
+        let (_dir, mut store) = new_store();
+        let dto = store.create_note(Some("第一版".into()), None).unwrap();
+        store.save_note(&dto.id, "第二版").unwrap();
+        store.save_note(&dto.id, "第三版").unwrap();
+        let hist = store.list_history(&dto.id);
+        assert_eq!(hist.len(), 2);
+        assert!(hist.iter().any(|h| h.preview.contains("第一版")));
+        let oldest = hist.last().unwrap().at.clone();
+        let restored = store.restore_history(&dto.id, &oldest).unwrap();
+        assert_eq!(restored.content, "第一版");
+        assert!(store.history_content(&dto.id, "../x").is_err());
+        // 每张最多保留 10 份
+        for i in 0..15 {
+            store.save_note(&dto.id, &format!("第{i}次")).unwrap();
+        }
+        assert!(store.list_history(&dto.id).len() <= 10);
     }
 
     #[test]

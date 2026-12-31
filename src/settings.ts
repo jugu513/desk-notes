@@ -5,7 +5,7 @@ import type { DataUsage, Settings } from "./types";
 import { $, escapeHtml, formatBytes, iconSvg, modalConfirm, modalPrompt, toast } from "./ui";
 import { windowReady } from "./win";
 
-type STab = "general" | "appearance" | "data" | "about";
+type STab = "general" | "appearance" | "ai" | "data" | "about";
 
 export async function mountSettings(root: HTMLElement, label: string): Promise<void> {
   let settings: Settings | null = null;
@@ -21,6 +21,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <nav class="nav">
           <button class="nav-item" data-tab="general">通用</button>
           <button class="nav-item" data-tab="appearance">外观</button>
+          <button class="nav-item" data-tab="ai">AI</button>
           <button class="nav-item" data-tab="data">数据</button>
           <button class="nav-item" data-tab="about">关于</button>
         </nav>
@@ -82,6 +83,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     document.querySelectorAll(".nav-item").forEach((el) => el.classList.toggle("active", (el as HTMLElement).dataset.tab === tab));
     if (tab === "general") renderGeneral();
     if (tab === "appearance") renderAppearance();
+    if (tab === "ai") renderAi();
     if (tab === "data") renderData();
     if (tab === "about") renderAbout();
   }
@@ -101,6 +103,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <p class="panel-sub">例如 <code>Ctrl+Alt+N</code>，需要包含修饰键（Ctrl / Alt / Shift）。</p>
         <div class="form-grid">
           <label>新建便签<input type="text" id="hk-new" value="${escapeHtml(s.hotkey_new)}" /></label>
+          <label>快速记录<input type="text" id="hk-quick" value="${escapeHtml(s.hotkey_quick)}" /></label>
           <label>显示 / 隐藏全部<input type="text" id="hk-toggle" value="${escapeHtml(s.hotkey_toggle_all)}" /></label>
           <label>打开管理窗口<input type="text" id="hk-manager" value="${escapeHtml(s.hotkey_manager)}" /></label>
         </div>
@@ -139,6 +142,28 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           <label>默认高度<input type="number" id="set-h" min="140" max="1200" value="${s.default_size[1]}" /></label>
         </div>
         <label class="check"><input type="checkbox" id="set-pinned" ${s.default_pinned ? "checked" : ""} /> 新便签默认置顶</label>
+      </div>`;
+  }
+
+  function renderAi(): void {
+    const s = settings!;
+    const ai = s.ai || { enabled: true, base_url: "", model: "", api_key: "" };
+    content.innerHTML = `
+      <header class="topbar"><div><h1>AI</h1><p class="sub">便签 AI 整理，纯文本对话</p></div>
+        <div class="toolbar"><button class="btn btn-primary" id="save-ai">保存 AI 设置</button></div></header>
+      <div class="panel">
+        <label class="switch-row"><div><b>启用 AI</b><span>关闭后便签菜单里的「AI 整理」会提示未开启</span></div>
+          <input type="checkbox" id="ai-enabled" ${ai.enabled ? "checked" : ""} /></label>
+      </div>
+      <div class="panel">
+        <h3>接口</h3>
+        <p class="panel-sub">默认用内置免费模型（讯飞星火 <code>lite</code>），和北风、微信读书个人版共用同一套配置，不用填任何东西就能用。想换成自己的模型，把下面三项填上即可（OpenAI 兼容的 <code>/chat/completions</code> 接口）。</p>
+        <div class="form-grid">
+          <label>接口地址<input type="text" id="ai-base" placeholder="留空用内置：https://spark-api-open.xf-yun.com/v1" value="${escapeHtml(ai.base_url)}" /></label>
+          <label>模型<input type="text" id="ai-model" placeholder="留空用内置：lite" value="${escapeHtml(ai.model)}" /></label>
+          <label>密钥<input type="password" id="ai-key" placeholder="留空用内置密钥" value="${escapeHtml(ai.api_key)}" /></label>
+        </div>
+        <p class="panel-sub">AI 只做纯文本对话，不读图片。密钥只存在本机 <code>settings.json</code>，备份和导出时不会带上密钥。便签菜单 →「AI 整理」可以把当前便签总结成要点或提取待办。</p>
       </div>`;
   }
 
@@ -333,10 +358,25 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       return;
     }
     const id = t.id;
+    if (id === "save-ai") {
+      void save(
+        {
+          ai: {
+            enabled: (document.getElementById("ai-enabled") as HTMLInputElement)?.checked ?? true,
+            base_url: (document.getElementById("ai-base") as HTMLInputElement)?.value.trim() || "",
+            model: (document.getElementById("ai-model") as HTMLInputElement)?.value.trim() || "",
+            api_key: (document.getElementById("ai-key") as HTMLInputElement)?.value.trim() || "",
+          },
+        },
+        "AI 设置已保存",
+      );
+      return;
+    }
     if (id === "save-hotkeys") {
       void save(
         {
           hotkey_new: (document.getElementById("hk-new") as HTMLInputElement).value,
+          hotkey_quick: (document.getElementById("hk-quick") as HTMLInputElement).value,
           hotkey_toggle_all: (document.getElementById("hk-toggle") as HTMLInputElement).value,
           hotkey_manager: (document.getElementById("hk-manager") as HTMLInputElement).value,
         },
@@ -469,6 +509,9 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
   root.addEventListener("change", (e) => {
     const t = e.target as HTMLElement;
     if (t.id === "set-autostart") void save({ autostart: (t as HTMLInputElement).checked }, "已保存");
+    if (t.id === "ai-enabled" && settings) {
+      void save({ ai: { ...(settings.ai || { enabled: true, base_url: "", model: "", api_key: "" }), enabled: (t as HTMLInputElement).checked } }, "已保存");
+    }
     if (t.id === "set-dock") void save({ dock_edge: (t as HTMLInputElement).checked });
     if (t.id === "set-pinned") void save({ default_pinned: (t as HTMLInputElement).checked });
     if (t.id === "set-font") void save({ default_font_size: Number((t as HTMLInputElement).value) || 15 });

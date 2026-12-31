@@ -116,10 +116,52 @@ try {
 
   await note.close();
 
+  // 2.5 历史版本、AI 整理、快速记录
+  const note2 = await ctx.newPage();
+  attach(note2, "note2");
+  await note2.goto(`${BASE}/?view=note&id=${encodeURIComponent(noteId)}`);
+  await note2.waitForSelector(".editor");
+  await note2.fill(".editor", "# 测试便签\n\n**粗体** 内容\n\n- [ ] 写周报\n- [ ] 订机票");
+  await note2.waitForTimeout(500);
+  await note2.click('[data-act="menu"]');
+  await note2.waitForSelector(".note-menu:not(.hidden)");
+  await note2.click('.note-menu [data-act="history"]');
+  await note2.waitForSelector(".hist-box");
+  check((await note2.locator(".hist-row").count()) >= 1, "历史版本弹窗列出旧版本");
+  await note2.click('.hist-box [data-v="close"]');
+
+  await note2.click('[data-act="menu"]');
+  await note2.waitForSelector(".note-menu:not(.hidden)");
+  await note2.click('.note-menu [data-act="ai"]');
+  await note2.waitForSelector(".ai-box");
+  await note2.click('.ai-box [data-ai="todos"]');
+  await note2.waitForSelector(".ai-result-actions:not(.hidden)");
+  const aiText = (await note2.locator(".ai-result").textContent()) || "";
+  check(aiText.includes("- [ ]"), "AI 提取待办显示结果");
+  await note2.click('.ai-box [data-ai-act="append"]');
+  await note2.waitForTimeout(300);
+  const appended = await note2.inputValue(".editor");
+  check((appended.match(/- \[ \] 写周报/g) || []).length >= 2, "AI 结果追加到便签");
+  await note2.close();
+
+  const quick = await ctx.newPage();
+  attach(quick, "quick");
+  await quick.goto(`${BASE}/?view=quick`);
+  await quick.waitForSelector(".quick-input");
+  await quick.fill(".quick-input", "快速记一条：买牛奶");
+  const beforeQuick = await quick.evaluate(() => Object.keys(JSON.parse(localStorage.getItem("notestick-mock-v1")).notes).length);
+  await quick.press(".quick-input", "Enter");
+  await quick.waitForTimeout(350);
+  const quickState = await quick.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")));
+  check(Object.keys(quickState.notes).length === beforeQuick + 1, "快速记录保存成新便签");
+  check(Object.values(quickState.notes).some((n) => n.content === "快速记一条：买牛奶"), "快速记录内容写入便签");
+  check(quickState.quickClosed === true, "快速记录保存后关闭小窗");
+  await quick.close();
+
   // 3. 管理窗口：搜索、标签筛选、日程、日历、倒计时
   await page.reload();
   await page.waitForSelector(".note-item");
-  check((await page.locator(".note-item").count()) === 2, "管理窗口显示两张便签");
+  check((await page.locator(".note-item").count()) === 3, "管理窗口显示三张便签");
   check((await page.locator(".tag-row .chip").allTextContents()).includes("工作"), "标签筛选条出现");
 
   await page.fill("#note-search", "粗体");
@@ -155,9 +197,12 @@ try {
   await page.waitForSelector(".modal-form");
   await page.fill(".in-title", "春节");
   await page.fill(".in-date", "2027-02-06");
+  await page.selectOption(".in-repeat", "yearly");
   await page.click('.modal-form [data-v="save"]');
   await page.waitForTimeout(300);
   check((await page.locator(".cd-item strong").allTextContents()).includes("春节"), "新建倒计时");
+  const cdState = await page.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).countdowns);
+  check(cdState.some((c) => c.title === "春节" && c.repeat === "yearly"), "倒计时可设为每年重复");
 
   // 4. 设置窗口
   const settings = await ctx.newPage();
@@ -177,6 +222,19 @@ try {
   check((await settings.locator(".path-list code").first().textContent()).includes("便签贴"), "数据页显示路径");
   await settings.click("#backup-now");
   await settings.waitForTimeout(200);
+
+  await settings.click('.nav-item[data-tab="ai"]');
+  await settings.waitForSelector("#ai-model");
+  await settings.fill("#ai-model", "my-model");
+  await settings.fill("#ai-key", "sk-test");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(250);
+  const aiSaved = await settings.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).settings.ai);
+  check(aiSaved.model === "my-model" && aiSaved.api_key === "sk-test", "保存 AI 设置");
+  await settings.fill("#ai-model", "");
+  await settings.fill("#ai-key", "");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(250);
 
   await settings.click('.nav-item[data-tab="about"]');
   await settings.waitForSelector(".qr-row img");

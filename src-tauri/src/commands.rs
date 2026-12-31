@@ -358,6 +358,7 @@ pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Setti
     if old.hotkey_new != saved.hotkey_new
         || old.hotkey_toggle_all != saved.hotkey_toggle_all
         || old.hotkey_manager != saved.hotkey_manager
+        || old.hotkey_quick != saved.hotkey_quick
     {
         crate::register_hotkeys(&app, &saved);
     }
@@ -422,6 +423,86 @@ pub fn lock_now(app: AppHandle, state: State<'_, AppState>) {
 #[tauri::command]
 pub fn is_locked(state: State<'_, AppState>) -> bool {
     locked(&state)
+}
+
+pub fn open_quick_capture_internal(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    if locked(&state) {
+        return Err("已锁定".into());
+    }
+    windows::open_quick_capture(app)
+}
+
+#[tauri::command]
+pub fn open_quick_capture(app: AppHandle) -> Result<(), String> {
+    open_quick_capture_internal(&app)
+}
+
+#[tauri::command]
+pub fn quick_close(app: AppHandle) -> Result<(), String> {
+    windows::hide_window(&app, windows::QUICK_LABEL);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn quick_save(app: AppHandle, state: State<'_, AppState>, content: String) -> Result<NoteDto, String> {
+    let _ = &state;
+    let text = content.trim().to_string();
+    if text.is_empty() {
+        return Err("写点什么再保存".into());
+    }
+    let dto = create_note_internal(&app, Some(text), None, None)?;
+    windows::hide_window(&app, windows::QUICK_LABEL);
+    Ok(dto)
+}
+
+#[tauri::command]
+pub fn list_note_history(state: State<'_, AppState>, id: String) -> Result<Vec<HistoryItem>, String> {
+    if locked(&state) {
+        return Err("已锁定".into());
+    }
+    let store = lock_store(&state)?;
+    Ok(store.list_history(&id))
+}
+
+#[tauri::command]
+pub fn restore_note_history(app: AppHandle, state: State<'_, AppState>, id: String, at: String) -> Result<NoteDto, String> {
+    if locked(&state) {
+        return Err("已锁定".into());
+    }
+    let dto = {
+        let mut store = lock_store(&state)?;
+        store.restore_history(&id, &at)?
+    };
+    let _ = app.emit("note-saved", serde_json::json!({ "id": id }));
+    refresh_notes(&app);
+    Ok(dto)
+}
+
+#[tauri::command]
+pub async fn ai_organize_note(app: AppHandle, state: State<'_, AppState>, id: String, mode: Option<String>) -> Result<String, String> {
+    if locked(&state) {
+        return Err("已锁定".into());
+    }
+    let (content, ai) = {
+        let store = lock_store(&state)?;
+        let content = store.read_content(&id)?;
+        (content, store.settings.ai.clone())
+    };
+    let _ = app;
+    let text: String = content.chars().take(6000).collect();
+    if text.trim().is_empty() {
+        return Err("这张便签还是空的".into());
+    }
+    let todos = mode.as_deref() == Some("todos");
+    let system = if todos {
+        "你是一个中文助手。从用户的便签里提取可以执行的事项，每行一条，用 - [ ] 开头，尽量保留原文用词。没有事项就回复「没有找到待办事项」。输出纯文本，不要解释。"
+    } else {
+        "你是一个中文助手。把用户的便签整理成 3 到 6 条要点，每条一行，用 1. 2. 3. 编号。保留关键数字和名称，不编造。输出纯文本，不要 Markdown 星号或井号，不要解释。"
+    };
+    tauri::async_runtime::spawn_blocking(move || crate::ai::chat(&ai, system, &text))
+        .await
+        .map_err(|e| format!("AI 调用失败: {e}"))?
 }
 
 #[tauri::command]

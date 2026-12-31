@@ -5,12 +5,15 @@ import { mountNote } from "./note";
 import { mountManager } from "./manager";
 import { mountSettings } from "./settings";
 import { mountCountdown } from "./countdown";
+import { mountQuick } from "./quick";
 
 async function main(): Promise<void> {
   const root = document.getElementById("app")!;
   const route = getRoute();
   document.documentElement.classList.add(`view-${route.view}`);
-  if (route.view === "note") {
+  if (route.view === "quick") {
+    await mountQuick(root);
+  } else if (route.view === "note") {
     if (!route.id) {
       const list = await api.listNotes();
       if (list[0]) {

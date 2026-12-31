@@ -50,6 +50,13 @@ export interface LockConfig {
   hash: string;
 }
 
+export interface AiSettings {
+  enabled: boolean;
+  base_url: string;
+  model: string;
+  api_key: string;
+}
+
 export interface Settings {
   version: number;
   theme: "light" | "dark" | "system";
@@ -67,6 +74,14 @@ export interface Settings {
   backup_keep: number;
   last_backup: string | null;
   lock: LockConfig;
+  ai: AiSettings;
+  hotkey_quick: string;
+}
+
+export interface HistoryItem {
+  at: string;
+  size: number;
+  preview: string;
 }
 
 export interface CountdownDto {
@@ -79,6 +94,7 @@ export interface CountdownDto {
   window: WindowState | null;
   created_at: string;
   days: number;
+  repeat?: string;
 }
 
 export interface CountdownInput {
@@ -88,6 +104,7 @@ export interface CountdownInput {
   mode: string;
   color: string;
   on_desktop: boolean;
+  repeat?: string;
 }
 
 export interface PathsInfo {

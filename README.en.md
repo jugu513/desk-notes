@@ -18,12 +18,16 @@ Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most W
 
 - One borderless, always-on-top, semi-transparent sticker window per note; 7 colors; drag and resize
 - Autosave; `Ctrl+E` toggles Markdown preview with task lists
+- Quick capture: `Ctrl+Alt+Q` opens a small box; `Enter` saves it as a new note, `Shift+Enter` adds a line, `Esc` closes
 - Closing a note hides it; tray menu and global hotkeys bring it back
 - Drag a note to the left / right screen edge to collapse it into a strip
+- History: the previous content is snapshotted on every save, up to 10 per note, restorable from the note menu
+- External edits: when another editor changes the `.md`, open notes sync automatically within about 2 seconds
 - Manager window: full-text search, tags, sorting, show / hide / delete
 - Reminders with Windows notifications; schedule grouped by today / next 7 days
 - Month calendar of notes, reminders and countdowns; create a note on any day
-- Day countdowns (count down or count up), pinnable to the desktop
+- Day countdowns (count down or count up), optional yearly repeat, pinnable to the desktop
+- AI organize: note menu → "AI 整理" summarizes the note into key points or extracts todos; copy or append the result. Built-in free model (iFlytek Spark lite) shared with Beifeng Reader and WeRead Personal; bring your own endpoint in Settings → AI. Text-only, no images
 - Templates, paste images, word count
 - App lock, zip export / import, import existing `.md` files or folders, daily backups
 - Light / dark / system theme
@@ -34,11 +38,11 @@ Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most W
 2. Type; it saves itself. Buttons on the note: preview, pin, menu, hide.
 3. The menu changes color, opacity, font size, reminder, tags, file name and delete (to Recycle Bin).
 4. Tray: double-click shows all notes; right-click for new, manager, schedule, calendar, countdowns, settings, quit.
-5. Default hotkeys: `Ctrl+Alt+N` new note, `Ctrl+Alt+H` show / hide all, `Ctrl+Alt+M` manager.
+5. Default hotkeys: `Ctrl+Alt+N` new note, `Ctrl+Alt+Q` quick capture, `Ctrl+Alt+H` show / hide all, `Ctrl+Alt+M` manager.
 
 ## Data
 
-Default folder: `C:\Users\<user>\AppData\Roaming\便签贴\` — `notes\*.md`, `images\`, `meta.json`, `settings.json`, `countdowns.json`, `backups\`, `logs\`. Nothing leaves your machine. Change the folder in Settings → Data; export / import zip in the same tab.
+Default folder: `C:\Users\<user>\AppData\Roaming\便签贴\` — `notes\*.md`, `notes\.history\`, `images\`, `meta.json`, `settings.json`, `countdowns.json`, `backups\`, `logs\`. Notes stay on your machine and work offline. Network is used only by "check for updates" on the About page and by "AI 整理", which sends the current note's text to the AI endpoint (built-in Spark by default or your own). AI is text-only; the key stays in local `settings.json` and is stripped from backups. Change the folder in Settings → Data; export / import zip in the same tab.
 
 ## Known limits
 

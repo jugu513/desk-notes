@@ -45,6 +45,7 @@ pub fn rebuild(app: &AppHandle) -> Result<(), String> {
 
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let new_item = MenuItem::with_id(app, "new", "新建便签  Ctrl+Alt+N", true, None::<&str>)?;
+    let quick_item = MenuItem::with_id(app, "quick", "快速记录", true, None::<&str>)?;
     let manager = MenuItem::with_id(app, "manager", "管理便签", true, None::<&str>)?;
     let schedule = MenuItem::with_id(app, "schedule", "日程", true, None::<&str>)?;
     let calendar = MenuItem::with_id(app, "calendar", "日历", true, None::<&str>)?;
@@ -86,6 +87,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         app,
         &[
             &new_item,
+            &quick_item,
             &sep1,
             &note_list,
             &show_all,
@@ -107,6 +109,9 @@ fn handle_menu(app: &AppHandle, id: &str) {
     match id {
         "new" => {
             let _ = crate::commands::create_note_internal(app, None, None, None);
+        }
+        "quick" => {
+            let _ = crate::commands::open_quick_capture_internal(app);
         }
         "show_all" => {
             let _ = crate::commands::show_all_internal(app);

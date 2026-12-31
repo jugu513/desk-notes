@@ -222,6 +222,76 @@ pub fn create_settings_window(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+pub const QUICK_LABEL: &str = "quick";
+
+/// 快速记录小窗：无边框、置顶，居中到鼠标所在屏幕。
+pub fn open_quick_capture(app: &AppHandle) -> Result<(), String> {
+    use tauri::Emitter;
+    if let Some(win) = app.get_webview_window(QUICK_LABEL) {
+        let _ = win.show();
+        let _ = win.set_focus();
+        let _ = win.emit("quick-shown", ());
+        return Ok(());
+    }
+    let monitors = app.available_monitors().unwrap_or_default();
+    let cursor = app.cursor_position().ok();
+    let mut chosen: Option<tauri::window::Monitor> = None;
+    if let Some(c) = cursor {
+        for m in &monitors {
+            let p = m.position();
+            let s = m.size();
+            if c.x >= p.x as f64
+                && c.y >= p.y as f64
+                && c.x < (p.x + s.width as i32) as f64
+                && c.y < (p.y + s.height as i32) as f64
+            {
+                chosen = Some(m.clone());
+                break;
+            }
+        }
+    }
+    let mon = chosen
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .or_else(|| monitors.first().cloned());
+    let (mx, my, mw, mh, scale) = match mon {
+        Some(m) => {
+            let wa = m.work_area();
+            (
+                wa.position.x,
+                wa.position.y,
+                wa.size.width as i32,
+                wa.size.height as i32,
+                m.scale_factor(),
+            )
+        }
+        None => (0, 0, 1920, 1040, 1.0),
+    };
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let (lw, lh) = (480.0_f64, 180.0_f64);
+    let pw = (lw * scale).round() as i32;
+    let ph = (lh * scale).round() as i32;
+    let px = mx + ((mw - pw) / 2).max(0);
+    let py = my + ((mh - ph) / 2).max(0);
+    let builder = WebviewWindowBuilder::new(app, QUICK_LABEL, WebviewUrl::App("index.html".into()))
+        .title("快速记录")
+        .inner_size(lw, lh)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .resizable(false)
+        .visible(false);
+    #[cfg(windows)]
+    let builder = builder.no_redirection_bitmap(true);
+    let win = builder.build().map_err(|e| format!("创建快速记录窗口失败: {e}"))?;
+    let _ = win.set_position(PhysicalPosition::new(px, py));
+    let _ = win.show();
+    let _ = win.set_focus();
+    let _ = win.emit("quick-shown", ());
+    Ok(())
+}
+
 pub fn hide_window(app: &AppHandle, label: &str) {
     if let Some(win) = app.get_webview_window(label) {
         let _ = win.hide();

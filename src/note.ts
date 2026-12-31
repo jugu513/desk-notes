@@ -1,8 +1,8 @@
 import { api, onEvent } from "./api";
 import { renderMarkdown } from "./markdown";
 import { applyAppTheme, applyNoteTheme, NOTE_COLORS } from "./theme";
-import type { NoteDto, Settings } from "./types";
-import { $, debounce, escapeHtml, iconSvg, modalConfirm, modalPrompt, toLocalInputValue } from "./ui";
+import type { HistoryItem, NoteDto, Settings } from "./types";
+import { $, debounce, escapeHtml, iconSvg, modalConfirm, modalPrompt, toast, toLocalInputValue } from "./ui";
 import {
   currentMonitorInfo,
   currentRect,
@@ -58,6 +58,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
   let programmatic = false;
   let menuOpen = false;
   let collapsedTimer: number | undefined;
+  let lastSaved = "";
 
   root.innerHTML = `
     <div class="note-shell">
@@ -178,6 +179,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
     try {
       const dto = await api.saveNote(id, content);
       note = { ...note, ...dto, content };
+      lastSaved = content;
       dirty = false;
       saveFailed = false;
       updateFoot();
@@ -201,6 +203,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       lockOverlay.classList.add("hidden");
       editor.disabled = false;
       editor.value = dto.content;
+      lastSaved = dto.content;
       dirty = false;
       applyVisual();
       updateFoot();
@@ -263,10 +266,166 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       ${templates}
       <div class="menu-sep"></div>
       <div class="menu-grid">
+        <button class="menu-item" data-act="history">历史版本</button>
+        <button class="menu-item" data-act="ai">AI 整理</button>
         <button class="menu-item" data-act="rename">重命名文件</button>
         <button class="menu-item" data-act="hide">隐藏便签</button>
         <button class="menu-item danger" data-act="delete">删除到回收站</button>
       </div>`;
+  }
+
+  function formatHistTime(at: string): string {
+    const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(at);
+    if (!m) return at;
+    return `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}`;
+  }
+
+  async function openHistoryDialog(): Promise<void> {
+    openMenu(false);
+    if (!note) return;
+    let items: HistoryItem[] = [];
+    try {
+      items = await api.listNoteHistory(id);
+    } catch (e) {
+      toast(String(e));
+      return;
+    }
+    const mask = document.createElement("div");
+    mask.className = "modal-mask";
+    const rows = items.length
+      ? items
+          .map(
+            (it) => `<div class="hist-row">
+              <div class="hist-main"><b>${escapeHtml(formatHistTime(it.at))}</b><span>${escapeHtml(it.preview || "（空白）")}</span></div>
+              <button class="btn btn-sm" data-at="${escapeHtml(it.at)}">恢复</button>
+            </div>`,
+          )
+          .join("")
+      : `<div class="hist-empty">还没有历史版本，保存过几次后会自动留下最近 10 份旧内容。</div>`;
+    mask.innerHTML = `<div class="modal-box hist-box" role="dialog" aria-modal="true">
+      <h3>历史版本</h3>
+      <p class="panel-sub">每次保存前自动留一份旧内容，最多留 10 份。</p>
+      <div class="hist-list">${rows}</div>
+      <div class="modal-actions"><button class="btn" data-v="close">关闭</button></div>
+    </div>`;
+    document.body.appendChild(mask);
+    mask.addEventListener("click", (e) => {
+      const t = e.target as HTMLElement;
+      if (t === mask || t.dataset.v === "close") {
+        mask.remove();
+        return;
+      }
+      const btn = t.closest("[data-at]") as HTMLElement | null;
+      if (!btn || !btn.dataset.at) return;
+      const at = btn.dataset.at;
+      void (async () => {
+        const ok = await modalConfirm({
+          title: "恢复历史版本",
+          message: "会用这个版本覆盖当前内容，当前内容也会留一份历史。",
+          confirmText: "恢复",
+        });
+        if (!ok) return;
+        try {
+          const dto = await api.restoreNoteHistory(id, at);
+          note = { ...dto };
+          editor.value = dto.content;
+          lastSaved = dto.content;
+          dirty = false;
+          saveFailed = false;
+          updateFoot();
+          if (mode === "preview") {
+            setPreview(false);
+            setPreview(true);
+          }
+          mask.remove();
+          toast("已恢复历史版本");
+        } catch (err) {
+          toast(String(err));
+        }
+      })();
+    });
+  }
+
+  async function openAiDialog(): Promise<void> {
+    openMenu(false);
+    if (!note) return;
+    if (settings?.ai && settings.ai.enabled === false) {
+      toast("AI 功能未开启，请到 设置 → AI 打开");
+      return;
+    }
+    const mask = document.createElement("div");
+    mask.className = "modal-mask";
+    mask.innerHTML = `<div class="modal-box ai-box" role="dialog" aria-modal="true">
+      <h3>AI 整理</h3>
+      <p class="panel-sub">只把这张便签的文字发给 AI（纯文本，不读图片）。</p>
+      <div class="ai-actions">
+        <button class="btn" data-ai="summary">总结要点</button>
+        <button class="btn" data-ai="todos">提取待办</button>
+      </div>
+      <div class="ai-result hidden"></div>
+      <div class="ai-result-actions hidden">
+        <button class="btn btn-sm" data-ai-act="copy">复制</button>
+        <button class="btn btn-sm btn-primary" data-ai-act="append">追加到便签</button>
+      </div>
+      <div class="modal-actions"><button class="btn" data-v="close">关闭</button></div>
+    </div>`;
+    document.body.appendChild(mask);
+    const resultEl = mask.querySelector(".ai-result") as HTMLElement;
+    const actionsEl = mask.querySelector(".ai-result-actions") as HTMLElement;
+    let lastText = "";
+    mask.addEventListener("click", (e) => {
+      const t = e.target as HTMLElement;
+      if (t === mask || t.dataset.v === "close") {
+        mask.remove();
+        return;
+      }
+      const modeBtn = t.closest("[data-ai]") as HTMLElement | null;
+      if (modeBtn?.dataset.ai) {
+        const m = modeBtn.dataset.ai as "summary" | "todos";
+        resultEl.classList.remove("hidden");
+        actionsEl.classList.add("hidden");
+        resultEl.textContent = m === "todos" ? "正在提取待办…" : "正在总结要点…";
+        mask.querySelectorAll("[data-ai]").forEach((b) => ((b as HTMLButtonElement).disabled = true));
+        void api
+          .aiOrganizeNote(id, m)
+          .then((text) => {
+            lastText = text;
+            resultEl.textContent = text;
+            actionsEl.classList.remove("hidden");
+          })
+          .catch((err) => {
+            resultEl.textContent = String(err);
+          })
+          .finally(() => {
+            mask.querySelectorAll("[data-ai]").forEach((b) => ((b as HTMLButtonElement).disabled = false));
+          });
+        return;
+      }
+      const act = (t.closest("[data-ai-act]") as HTMLElement | null)?.dataset.aiAct;
+      if (act === "copy") {
+        void (async () => {
+          try {
+            await navigator.clipboard.writeText(lastText);
+            toast("已复制");
+          } catch {
+            toast("复制失败，请手动选中文字复制");
+          }
+        })();
+      }
+      if (act === "append" && lastText) {
+        editor.value = `${editor.value.trimEnd()}\n\n${lastText}\n`;
+        dirty = true;
+        updateFoot();
+        void save().then(() => {
+          if (mode === "preview") {
+            setPreview(false);
+            setPreview(true);
+          }
+          mask.remove();
+          toast("已追加到便签");
+        });
+      }
+    });
   }
 
   function openMenu(open: boolean): void {
@@ -335,6 +494,14 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       const input = menu.querySelector(".menu-tags") as HTMLInputElement;
       const tags = input.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
       void patch({ tags });
+    }
+    if (act === "history") {
+      void openHistoryDialog();
+      return;
+    }
+    if (act === "ai") {
+      void openAiDialog();
+      return;
     }
     if (act === "rename") {
       openMenu(false);
@@ -491,6 +658,32 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       if (note) note.reminded = dto.reminded;
       applyVisual();
     }).catch(() => {});
+  });
+  await onEvent("notes-external-changed", (ids: string[]) => {
+    if (!Array.isArray(ids) || !ids.includes(id) || !note || locked) return;
+    void api
+      .getNote(id)
+      .then((dto) => {
+        if (!note) return;
+        // 自己刚保存的内容不提示
+        if (dto.content === lastSaved || dto.content === editor.value) return;
+        const editing = document.activeElement === editor || dirty;
+        if (editing) {
+          toast("文件在外部被修改，保存会覆盖外部内容");
+          return;
+        }
+        note = { ...note, ...dto };
+        editor.value = dto.content;
+        lastSaved = dto.content;
+        dirty = false;
+        updateFoot();
+        if (mode === "preview") {
+          setPreview(false);
+          setPreview(true);
+        }
+        toast("已同步外部修改");
+      })
+      .catch(() => {});
   });
 
   // 窗口位置保存与贴边收起

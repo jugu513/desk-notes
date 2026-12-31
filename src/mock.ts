@@ -9,6 +9,8 @@ interface MockState {
   countdowns: T.CountdownDto[];
   images: Record<string, string>;
   locked: boolean;
+  history?: Record<string, (T.HistoryItem & { content?: string })[]>;
+  quickClosed?: boolean;
 }
 
 const listeners = new Map<string, Set<(p: any) => void>>();
@@ -50,12 +52,14 @@ function defaultSettings(): T.Settings {
     autostart: true,
     dock_edge: true,
     hotkey_new: "Ctrl+Alt+N",
+    hotkey_quick: "Ctrl+Alt+Q",
     hotkey_toggle_all: "Ctrl+Alt+H",
     hotkey_manager: "Ctrl+Alt+M",
     data_dir: "",
     backup_keep: 10,
     last_backup: null,
     lock: { enabled: false, salt: "", hash: "" },
+    ai: { enabled: true, base_url: "", model: "", api_key: "" },
   };
 }
 
@@ -115,8 +119,9 @@ function seedState(): MockState {
     window: null,
     created_at: now,
     days: 1,
+    repeat: "none",
   };
-  return { notes: { [id]: note }, settings: defaultSettings(), countdowns: [cd], images: {}, locked: false };
+  return { notes: { [id]: note }, settings: defaultSettings(), countdowns: [cd], images: {}, locked: false, history: {} };
 }
 
 function load(): MockState {
@@ -125,6 +130,8 @@ function load(): MockState {
     if (raw) {
       const parsed = JSON.parse(raw) as MockState;
       parsed.settings = { ...defaultSettings(), ...parsed.settings };
+      parsed.settings.ai = { ...defaultSettings().ai, ...(parsed.settings.ai || {}) };
+      parsed.history = parsed.history || {};
       return parsed;
     }
   } catch {
@@ -226,7 +233,14 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       requireUnlocked();
       const n = s.notes[args.id];
       if (!n) throw new Error("便签不存在");
-      n.content = String(args.content ?? "");
+      const next = String(args.content ?? "");
+      if (n.content && n.content !== next) {
+        const list = s.history![n.id] || [];
+        const at = `${new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 17)}`;
+        list.unshift({ at, size: new Blob([n.content]).size, preview: notePreview(n.content).slice(0, 40) || "（空白）", content: n.content });
+        s.history![n.id] = list.slice(0, 10);
+      }
+      n.content = next;
       n.title = noteTitle(n.content);
       n.preview = notePreview(n.content);
       n.word_count = wc(n.content);
@@ -234,6 +248,82 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       save(s);
       emit("note-saved", { id: n.id });
       return n;
+    }
+    case "quick_close":
+      s.quickClosed = true;
+      save(s);
+      return null;
+    case "quick_save": {
+      requireUnlocked();
+      const text = String(args.content ?? "").trim();
+      if (!text) throw new Error("写点什么再保存");
+      const now = nowIso();
+      let id = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
+      const base = `${id.slice(0, 8)}-${id.slice(8, 14)}`;
+      id = base;
+      let qi = 2;
+      while (s.notes[id]) id = `${base}-${qi++}`;
+      const n: T.NoteDto = {
+        id,
+        content: text,
+        title: noteTitle(text),
+        preview: notePreview(text),
+        created_at: now,
+        updated_at: now,
+        color: s.settings.default_color,
+        pinned: s.settings.default_pinned,
+        opacity: s.settings.default_opacity,
+        font_size: s.settings.default_font_size,
+        tags: [],
+        remind_at: null,
+        reminded: false,
+        visible: true,
+        collapsed: false,
+        window: null,
+        word_count: wc(text),
+      };
+      s.notes[id] = n;
+      s.quickClosed = true;
+      save(s);
+      emit("notes-changed");
+      return n;
+    }
+    case "list_note_history": {
+      requireUnlocked();
+      return (s.history![args.id] || []).map(({ at, size, preview }) => ({ at, size, preview }));
+    }
+    case "get_mock_state":
+      return s;
+    case "restore_note_history": {
+      requireUnlocked();
+      const n = s.notes[args.id];
+      if (!n) throw new Error("便签不存在");
+      const hit = (s.history![args.id] || []).find((h) => h.at === args.at);
+      if (!hit) throw new Error("历史版本不存在");
+      const list = s.history![args.id] || [];
+      list.unshift({ at: new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 17), size: new Blob([n.content]).size, preview: notePreview(n.content).slice(0, 40) || "（空白）", content: n.content });
+      s.history![args.id] = list.slice(0, 10);
+      n.content = hit.content ?? hit.preview;
+      n.title = noteTitle(n.content);
+      n.preview = notePreview(n.content);
+      n.word_count = wc(n.content);
+      n.updated_at = nowIso();
+      save(s);
+      emit("note-saved", { id: n.id });
+      return n;
+    }
+    case "ai_organize_note": {
+      requireUnlocked();
+      if (!s.settings.ai.enabled) throw new Error("AI 功能未开启，请到 设置 → AI 打开");
+      const n = s.notes[args.id];
+      if (!n) throw new Error("便签不存在");
+      if (!n.content.trim()) throw new Error("这张便签还是空的");
+      if (args.mode === "todos") {
+        const lines = n.content.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).slice(0, 3);
+        return lines.length ? lines.map((l) => `- [ ] ${l.replace(/^[-*]\s*(\[[ xX]\])?\s*/, "")}`).join("\n") : "没有找到待办事项";
+      }
+      const lines = n.content.split(/\r?\n/).map((l) => l.trim().replace(/^#+\s*/, "")).filter(Boolean).slice(0, 3);
+      return lines.map((l, i) => `${i + 1}. ${l}`).join("\n");
     }
     case "update_note_meta": {
       requireUnlocked();
@@ -373,18 +463,19 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     case "is_locked":
       return s.locked;
     case "list_countdowns":
-      return s.locked ? [] : s.countdowns.map((c) => ({ ...c, days: daysOf(c.date) }));
+      return s.locked ? [] : s.countdowns.map((c) => ({ ...c, repeat: c.repeat || "none", days: daysOf(c.date) }));
     case "save_countdown": {
       requireUnlocked();
       const inp: T.CountdownInput = args.input;
       if (!inp.title.trim()) throw new Error("标题不能为空");
       if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.date)) throw new Error("日期格式应为 YYYY-MM-DD");
+      const repeat = inp.repeat === "yearly" ? "yearly" : "none";
       let item = s.countdowns.find((c) => c.id === inp.id);
       if (item) {
-        Object.assign(item, { title: inp.title.trim(), date: inp.date, mode: inp.mode === "elapsed" ? "elapsed" : "countdown", color: inp.color, on_desktop: inp.on_desktop, days: daysOf(inp.date) });
+        Object.assign(item, { title: inp.title.trim(), date: inp.date, mode: inp.mode === "elapsed" ? "elapsed" : "countdown", color: inp.color, on_desktop: inp.on_desktop, repeat, days: daysOf(inp.date) });
       } else {
         const id = `cd-${Date.now()}`;
-        item = { id, title: inp.title.trim(), date: inp.date, mode: inp.mode === "elapsed" ? "elapsed" : "countdown", color: inp.color, on_desktop: inp.on_desktop, window: null, created_at: nowIso(), days: daysOf(inp.date) };
+        item = { id, title: inp.title.trim(), date: inp.date, mode: inp.mode === "elapsed" ? "elapsed" : "countdown", color: inp.color, on_desktop: inp.on_desktop, window: null, created_at: nowIso(), repeat, days: daysOf(inp.date) };
         s.countdowns.push(item);
       }
       save(s);

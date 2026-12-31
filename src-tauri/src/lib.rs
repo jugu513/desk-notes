@@ -1,3 +1,4 @@
+mod ai;
 mod commands;
 mod install;
 mod models;
@@ -21,6 +22,7 @@ pub fn register_hotkeys(app: &AppHandle, settings: &Settings) {
     let mut errors = Vec::new();
     let items = [
         ("新建便签", &settings.hotkey_new),
+        ("快速记录", &settings.hotkey_quick),
         ("显示/隐藏全部", &settings.hotkey_toggle_all),
         ("打开管理", &settings.hotkey_manager),
     ];
@@ -53,6 +55,8 @@ fn handle_shortcut(app: &AppHandle, shortcut: &tauri_plugin_global_shortcut::Sho
     };
     if matches(&settings.hotkey_new) {
         let _ = commands::create_note_internal(app, None, None, None);
+    } else if matches(&settings.hotkey_quick) {
+        let _ = commands::open_quick_capture_internal(app);
     } else if matches(&settings.hotkey_toggle_all) {
         let _ = commands::toggle_all_internal(app);
     } else if matches(&settings.hotkey_manager) {
@@ -135,6 +139,12 @@ pub fn run() {
             commands::open_settings,
             commands::quit_app,
             commands::uninstall_app,
+            commands::open_quick_capture,
+            commands::quick_close,
+            commands::quick_save,
+            commands::list_note_history,
+            commands::restore_note_history,
+            commands::ai_organize_note,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -192,6 +202,54 @@ pub fn run() {
             }
 
             reminders::spawn(handle.clone());
+
+            // 监听 notes 目录：外部编辑器改了 .md 时通知窗口同步
+            let watch_handle = handle.clone();
+            std::thread::spawn(move || {
+                use std::collections::HashMap;
+                let mut snapshot: HashMap<String, (u64, Option<std::time::SystemTime>)> = HashMap::new();
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    let state = watch_handle.state::<AppState>();
+                    if state.locked.load(std::sync::atomic::Ordering::Relaxed) {
+                        continue;
+                    }
+                    let dir = match state.store.lock() {
+                        Ok(s) => s.notes_dir(),
+                        Err(_) => continue,
+                    };
+                    let mut current: HashMap<String, (u64, Option<std::time::SystemTime>)> = HashMap::new();
+                    if let Ok(rd) = std::fs::read_dir(&dir) {
+                        for entry in rd.flatten() {
+                            let p = entry.path();
+                            if p.extension().and_then(|x| x.to_str()) != Some("md") {
+                                continue;
+                            }
+                            let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+                                continue;
+                            };
+                            if !store::valid_id(stem) {
+                                continue;
+                            }
+                            let meta = entry.metadata().ok();
+                            let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                            let mt = meta.and_then(|m| m.modified().ok());
+                            current.insert(stem.to_string(), (len, mt));
+                        }
+                    }
+                    let mut changed: Vec<String> = Vec::new();
+                    for (id, v) in &current {
+                        if snapshot.get(id) != Some(v) {
+                            changed.push(id.clone());
+                        }
+                    }
+                    snapshot = current;
+                    if !changed.is_empty() {
+                        use tauri::Emitter;
+                        let _ = watch_handle.emit("notes-external-changed", changed);
+                    }
+                }
+            });
 
             let backup_handle = handle.clone();
             std::thread::spawn(move || {

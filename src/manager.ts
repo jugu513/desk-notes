@@ -312,7 +312,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
               </div>
               <div class="cd-info">
                 <strong>${escapeHtml(c.title)}</strong>
-                <span>${c.date} · ${c.mode === "elapsed" ? "已过天数" : "倒数天数"}${c.on_desktop ? " · 已贴到桌面" : ""}</span>
+                <span>${c.date} · ${c.mode === "elapsed" ? "已过天数" : "倒数天数"}${c.repeat === "yearly" ? " · 每年重复" : ""}${c.on_desktop ? " · 已贴到桌面" : ""}</span>
               </div>
               <div class="note-actions">
                 <button class="btn btn-sm" data-act="pin-desktop">${c.on_desktop ? "取消桌面" : "贴到桌面"}</button>
@@ -339,6 +339,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
     const mode = existing?.mode || "countdown";
     const color = existing?.color || "pink";
     const onDesktop = existing?.on_desktop || false;
+    const repeat = existing?.repeat || "none";
     wrap.innerHTML = `
       <div class="modal-box modal-form" role="dialog" aria-modal="true">
         <h3>${existing ? "编辑倒计时" : "新建倒计时"}</h3>
@@ -348,6 +349,12 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           <select class="in-mode">
             <option value="countdown" ${mode === "countdown" ? "selected" : ""}>倒数（还有多少天）</option>
             <option value="elapsed" ${mode === "elapsed" ? "selected" : ""}>正数（已经过了多少天）</option>
+          </select>
+        </label>
+        <label>重复
+          <select class="in-repeat">
+            <option value="none" ${repeat === "none" ? "selected" : ""}>不重复</option>
+            <option value="yearly" ${repeat === "yearly" ? "selected" : ""}>每年重复（生日、纪念日）</option>
           </select>
         </label>
         <div class="field-row"><span>颜色</span><div class="swatches">${NOTE_COLORS.map(
@@ -375,13 +382,14 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
         const titleVal = (wrap.querySelector(".in-title") as HTMLInputElement).value.trim();
         const dateVal = (wrap.querySelector(".in-date") as HTMLInputElement).value;
         const modeVal = (wrap.querySelector(".in-mode") as HTMLSelectElement).value;
+        const repeatVal = (wrap.querySelector(".in-repeat") as HTMLSelectElement).value;
         const desk = (wrap.querySelector(".in-desktop") as HTMLInputElement).checked;
         if (!titleVal) {
           toast("标题不能为空");
           return;
         }
         void api
-          .saveCountdown({ id: existing?.id || null, title: titleVal, date: dateVal, mode: modeVal, color: picked, on_desktop: desk })
+          .saveCountdown({ id: existing?.id || null, title: titleVal, date: dateVal, mode: modeVal, color: picked, on_desktop: desk, repeat: repeatVal })
           .then(async () => {
             close();
             countdowns = await api.listCountdowns();
