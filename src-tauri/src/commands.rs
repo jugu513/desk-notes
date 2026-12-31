@@ -1,3 +1,5 @@
+use crate::ai;
+use crate::dsl;
 use crate::install;
 use crate::models::*;
 use crate::paths;
@@ -502,7 +504,97 @@ pub async fn ai_organize_note(app: AppHandle, state: State<'_, AppState>, id: St
     };
     tauri::async_runtime::spawn_blocking(move || crate::ai::chat(&ai, system, &text))
         .await
-        .map_err(|e| format!("AI 调用失败: {e}"))?
+        .map_err(|e| format!("AI 智能增强调用失败: {e}"))?
+}
+
+fn note_system_prompt(content: &str, meta: &NoteMeta) -> String {
+    let tags = if meta.tags.is_empty() {
+        "无".to_string()
+    } else {
+        meta.tags.join("、")
+    };
+    let remind = meta.remind_at.clone().unwrap_or_else(|| "无".into());
+    let text = if content.trim().is_empty() { "（空白）" } else { content };
+    format!(
+        "你是一个中文便签助手。根据用户指令，只输出对当前便签的操作计划（DSL），每行一个操作，不要解释，不要 Markdown 围栏。\n\
+可用操作（作用于当前便签）：\n\
+append \"文本\"            追加到便签末尾\n\
+prepend \"文本\"           插入到便签开头\n\
+replace \"旧\" -> \"新\"     全文替换\n\
+tag \"标签1\" \"标签2\"      设置标签（覆盖；不写参数表示清空）\n\
+color <yellow|pink|blue|green|purple|orange|gray>\n\
+pin <true|false>\n\
+remind <分钟数|off>        N 分钟后提醒；off 清除\n\
+create \"内容\"            新建一张便签\n\
+delete                   删除当前便签到回收站\n\
+可用颜色：yellow、pink、blue、green、purple、orange、gray。\n\
+当前便签颜色：{}；标签：{}；置顶：{}；提醒：{}\n\
+当前便签内容（最多 4000 字）：\n\"\"\"\n{}\n\"\"\"\n\
+只输出 DSL，每行一个操作，不要输出解释或多余文字。",
+        meta.color, tags, meta.pinned, remind, text
+    )
+}
+
+#[tauri::command]
+pub async fn ai_plan_note(state: State<'_, AppState>, id: String, instruction: String) -> Result<AiPlan, String> {
+    if locked(&state) {
+        return Err("已锁定".into());
+    }
+    let instruction = instruction.trim().to_string();
+    if instruction.is_empty() {
+        return Err("请先写一句想让 AI 智能增强做的事".into());
+    }
+    if instruction.chars().count() > 500 {
+        return Err("指令太长了，最多 500 字".into());
+    }
+    let (content, ai_settings, meta) = {
+        let store = lock_store(&state)?;
+        let content = store.read_content(&id)?;
+        let meta = store.meta.notes.get(&id).cloned().unwrap_or_default();
+        (content, store.settings.ai.clone(), meta)
+    };
+    let text: String = content.chars().take(4000).collect();
+    let system = note_system_prompt(&text, &meta);
+    let user = format!("用户指令：{instruction}");
+    tauri::async_runtime::spawn_blocking(move || ai::run_plan(&ai_settings, &system, &user))
+        .await
+        .map_err(|e| format!("AI 智能增强调用失败: {e}"))?
+}
+
+#[tauri::command]
+pub fn ai_apply_note(app: AppHandle, state: State<'_, AppState>, id: String, plan: String) -> Result<AiApplyResult, String> {
+    if locked(&state) {
+        return Err("已锁定".into());
+    }
+    let ops = dsl::parse_plan(&plan)?;
+    if ops.is_empty() {
+        return Err("计划里没有可执行的操作".into());
+    }
+    let (outcome, created_metas) = {
+        let mut store = lock_store(&state)?;
+        let outcome = dsl::apply_ops(&mut store, &id, &ops)?;
+        let metas: Vec<(String, NoteMeta)> = outcome
+            .created
+            .iter()
+            .filter_map(|nid| store.meta.notes.get(nid).map(|m| (nid.clone(), m.clone())))
+            .collect();
+        (outcome, metas)
+    };
+    for (nid, meta) in &created_metas {
+        *state.focus_on_ready.lock().unwrap() = Some(format!("note-{nid}"));
+        let _ = windows::create_note_window(&app, nid, meta);
+    }
+    if outcome.deleted {
+        windows::close_window(&app, &format!("note-{id}"));
+    }
+    if outcome.content_changed && !outcome.deleted {
+        let _ = app.emit("note-saved", serde_json::json!({ "id": id }));
+    }
+    if outcome.meta_changed {
+        let _ = app.emit("note-meta-changed", serde_json::json!({ "id": id }));
+    }
+    refresh_notes(&app);
+    Ok(AiApplyResult { messages: outcome.messages })
 }
 
 #[tauri::command]

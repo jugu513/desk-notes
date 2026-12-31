@@ -1,5 +1,6 @@
 mod ai;
 mod commands;
+mod dsl;
 mod install;
 mod models;
 mod paths;
@@ -145,6 +146,8 @@ pub fn run() {
             commands::list_note_history,
             commands::restore_note_history,
             commands::ai_organize_note,
+            commands::ai_plan_note,
+            commands::ai_apply_note,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

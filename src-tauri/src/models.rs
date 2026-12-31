@@ -53,12 +53,17 @@ fn default_repeat() -> String {
 fn default_hotkey_quick() -> String {
     "Ctrl+Alt+Q".into()
 }
+fn default_ai_mode() -> String {
+    "standard".into()
+}
 
-/// AI 设置：默认用内置免费模型（讯飞星火 lite），接口地址 / 模型 / 密钥留空就用内置。
+/// AI 智能增强设置：默认用内置免费模型（讯飞星火 lite），接口地址 / 模型 / 密钥留空就用内置。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AiSettings {
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default = "default_ai_mode")]
+    pub mode: String,
     #[serde(default)]
     pub base_url: String,
     #[serde(default)]
@@ -71,11 +76,28 @@ impl Default for AiSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            mode: default_ai_mode(),
             base_url: String::new(),
             model: String::new(),
             api_key: String::new(),
         }
     }
+}
+
+/// AI 智能增强生成的操作计划：先生成 DSL，再复核授权。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AiPlan {
+    pub mode: String,
+    pub plan: String,
+    pub review: String,
+    pub authorized: bool,
+    pub rounds: u32,
+}
+
+/// AI 智能增强确认执行后的结果消息。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AiApplyResult {
+    pub messages: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

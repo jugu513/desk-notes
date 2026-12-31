@@ -52,9 +52,22 @@ export interface LockConfig {
 
 export interface AiSettings {
   enabled: boolean;
+  mode: string;
   base_url: string;
   model: string;
   api_key: string;
+}
+
+export interface AiPlan {
+  mode: string;
+  plan: string;
+  review: string;
+  authorized: boolean;
+  rounds: number;
+}
+
+export interface AiApplyResult {
+  messages: string[];
 }
 
 export interface Settings {

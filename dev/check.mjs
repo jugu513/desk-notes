@@ -36,6 +36,7 @@ const files = [
   "src/quick.ts",
   "src-tauri/src/lib.rs",
   "src-tauri/src/ai.rs",
+  "src-tauri/src/dsl.rs",
   "src-tauri/src/store.rs",
   "src-tauri/tauri.conf.json",
   "src-tauri/capabilities/default.json",
@@ -75,12 +76,19 @@ for (const f of ["README.md", "README.en.md", "docs/FAQ.md"]) {
   check(!/程序副本|备份程序本体|LOCALAPPDATA.*Programs|Programs\\便签贴|Programs\/便签贴/.test(t), `${f} 不提程序副本`);
 }
 
-// AI：内置星火免费模型，纯文本；文档写明用法与限制
-check(readme.includes("AI") && readme.includes("星火"), "README 写明 AI 功能");
-check(read("docs/FAQ.md").includes("AI"), "FAQ 有 AI 说明");
+// AI 智能增强：内置星火免费模型，三档模式，纯文本；文档写明用法与限制
+check(readme.includes("AI 智能增强") && readme.includes("星火"), "README 写明 AI 智能增强");
+check(readme.includes("快速") && readme.includes("精准"), "README 写明快速 / 精准模式");
+check(read("docs/FAQ.md").includes("AI 智能增强"), "FAQ 有 AI 智能增强说明");
+check(readmeEn.includes("AI 智能增强"), "README.en 写明 AI 智能增强");
 const aiRs = read("src-tauri/src/ai.rs");
 check(aiRs.includes("spark-api-open.xf-yun.com"), "AI 内置接口是星火");
 check(aiRs.includes("BUILTIN_KEY_BYTES"), "AI 内置密钥存在");
+check(read("src-tauri/src/dsl.rs").includes("parse_plan"), "便签 DSL 解析存在");
+for (const f of ["README.md", "README.en.md", "docs/FAQ.md"]) {
+  const t = read(f);
+  check(!t.includes("AI 整理") && !t.includes("设置 → AI 打开"), `${f} 统一使用 AI 智能增强 文案`);
+}
 
 // 桌面端路径
 check(conf.identifier === "com.notestick.app", "identifier 固定");

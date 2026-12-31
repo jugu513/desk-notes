@@ -27,7 +27,7 @@ Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most W
 - Reminders with Windows notifications; schedule grouped by today / next 7 days
 - Month calendar of notes, reminders and countdowns; create a note on any day
 - Day countdowns (count down or count up), optional yearly repeat, pinnable to the desktop
-- AI organize: note menu → "AI 整理" summarizes the note into key points or extracts todos; copy or append the result. Built-in free model (iFlytek Spark lite) shared with Beifeng Reader and WeRead Personal; bring your own endpoint in Settings → AI. Text-only, no images
+- AI enhancement (AI 智能增强): note menu → "AI 智能增强" takes an instruction (or the quick "总结要点" / "提取待办" buttons), drafts a DSL action plan, gets it reviewed/approved, and runs it only after you confirm — append, replace, tags, color, pin, reminder, create or delete notes. Three modes: fast (one pass), standard (generate + one review, default), precise (multiple review rounds until approved). Built-in free model (iFlytek Spark lite) shared with Beifeng Reader and WeRead Personal; bring your own base URL, model and key in Settings → AI 智能增强. Only the note's text is sent; text-only, no images
 - Templates, paste images, word count
 - App lock, zip export / import, import existing `.md` files or folders, daily backups
 - Light / dark / system theme
@@ -42,7 +42,7 @@ Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most W
 
 ## Data
 
-Default folder: `C:\Users\<user>\AppData\Roaming\便签贴\` — `notes\*.md`, `notes\.history\`, `images\`, `meta.json`, `settings.json`, `countdowns.json`, `backups\`, `logs\`. Notes stay on your machine and work offline. Network is used only by "check for updates" on the About page and by "AI 整理", which sends the current note's text to the AI endpoint (built-in Spark by default or your own). AI is text-only; the key stays in local `settings.json` and is stripped from backups. Change the folder in Settings → Data; export / import zip in the same tab.
+Default folder: `C:\Users\<user>\AppData\Roaming\便签贴\` — `notes\*.md`, `notes\.history\`, `images\`, `meta.json`, `settings.json`, `countdowns.json`, `backups\`, `logs\`. Notes stay on your machine and work offline. Network is used only by "check for updates" on the About page and by "AI 智能增强", which sends the current note's text to the AI endpoint (built-in Spark by default, or your own base URL / model / key in Settings → AI 智能增强). Only text is sent, no images; the key stays in local `settings.json` and is stripped from backups. Change the folder in Settings → Data; export / import zip in the same tab.
 
 ## Known limits
 

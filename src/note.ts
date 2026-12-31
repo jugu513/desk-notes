@@ -1,7 +1,7 @@
 import { api, onEvent } from "./api";
 import { renderMarkdown } from "./markdown";
 import { applyAppTheme, applyNoteTheme, NOTE_COLORS } from "./theme";
-import type { HistoryItem, NoteDto, Settings } from "./types";
+import type { AiPlan, HistoryItem, NoteDto, Settings } from "./types";
 import { $, debounce, escapeHtml, iconSvg, modalConfirm, modalPrompt, toast, toLocalInputValue } from "./ui";
 import {
   currentMonitorInfo,
@@ -267,7 +267,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       <div class="menu-sep"></div>
       <div class="menu-grid">
         <button class="menu-item" data-act="history">历史版本</button>
-        <button class="menu-item" data-act="ai">AI 整理</button>
+        <button class="menu-item" data-act="ai">AI 智能增强</button>
         <button class="menu-item" data-act="rename">重命名文件</button>
         <button class="menu-item" data-act="hide">隐藏便签</button>
         <button class="menu-item danger" data-act="delete">删除到回收站</button>
@@ -346,86 +346,162 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
     });
   }
 
+  function aiModeText(m: string | undefined): string {
+    if (m === "fast") return "快速";
+    if (m === "precise") return "精准";
+    return "标准";
+  }
+
   async function openAiDialog(): Promise<void> {
     openMenu(false);
     if (!note) return;
     if (settings?.ai && settings.ai.enabled === false) {
-      toast("AI 功能未开启，请到 设置 → AI 打开");
+      toast("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
       return;
     }
+    const currentMode = aiModeText(settings?.ai?.mode);
     const mask = document.createElement("div");
     mask.className = "modal-mask";
     mask.innerHTML = `<div class="modal-box ai-box" role="dialog" aria-modal="true">
-      <h3>AI 整理</h3>
-      <p class="panel-sub">只把这张便签的文字发给 AI（纯文本，不读图片）。</p>
+      <h3>AI 智能增强</h3>
+      <p class="panel-sub">只把文字发给 AI（纯文本，不读图片）· 当前模式：<b class="ai-mode">${currentMode}</b></p>
       <div class="ai-actions">
-        <button class="btn" data-ai="summary">总结要点</button>
-        <button class="btn" data-ai="todos">提取待办</button>
+        <button class="btn btn-sm" data-ai-quick="summary">总结要点</button>
+        <button class="btn btn-sm" data-ai-quick="todos">提取待办</button>
       </div>
+      <div class="ai-input-row">
+        <input type="text" class="ai-input" placeholder="告诉 AI 智能增强要对这张便签做什么，例如：提取待办" />
+        <button class="btn btn-primary ai-generate">生成计划</button>
+      </div>
+      <div class="ai-plan-wrap hidden">
+        <div class="menu-label">执行计划</div>
+        <pre class="ai-plan"></pre>
+      </div>
+      <div class="ai-review hidden"></div>
       <div class="ai-result hidden"></div>
-      <div class="ai-result-actions hidden">
-        <button class="btn btn-sm" data-ai-act="copy">复制</button>
-        <button class="btn btn-sm btn-primary" data-ai-act="append">追加到便签</button>
+      <div class="modal-actions">
+        <button class="btn" data-v="close">关闭</button>
+        <button class="btn btn-primary ai-confirm" disabled>确认执行</button>
       </div>
-      <div class="modal-actions"><button class="btn" data-v="close">关闭</button></div>
     </div>`;
     document.body.appendChild(mask);
+    const inputEl = mask.querySelector(".ai-input") as HTMLInputElement;
+    const generateBtn = mask.querySelector(".ai-generate") as HTMLButtonElement;
+    const confirmBtn = mask.querySelector(".ai-confirm") as HTMLButtonElement;
+    const planWrap = mask.querySelector(".ai-plan-wrap") as HTMLElement;
+    const planEl = mask.querySelector(".ai-plan") as HTMLElement;
+    const reviewEl = mask.querySelector(".ai-review") as HTMLElement;
     const resultEl = mask.querySelector(".ai-result") as HTMLElement;
-    const actionsEl = mask.querySelector(".ai-result-actions") as HTMLElement;
-    let lastText = "";
+    let plan: AiPlan | null = null;
+    let busy = false;
+    let applied = false;
+
+    const setBusy = (v: boolean): void => {
+      busy = v;
+      generateBtn.disabled = v;
+      mask.querySelectorAll("[data-ai-quick]").forEach((b) => ((b as HTMLButtonElement).disabled = v));
+      confirmBtn.disabled = v || applied || !plan || !plan.plan.trim();
+    };
+
+    async function generate(): Promise<void> {
+      if (busy) return;
+      const instruction = inputEl.value.trim();
+      if (!instruction) {
+        toast("先写一句要做什么");
+        inputEl.focus();
+        return;
+      }
+      plan = null;
+      applied = false;
+      resultEl.classList.add("hidden");
+      resultEl.textContent = "";
+      planWrap.classList.add("hidden");
+      reviewEl.classList.remove("hidden");
+      reviewEl.textContent = "正在生成计划…";
+      setBusy(true);
+      try {
+        if (dirty) await save();
+        const res = await api.aiPlanNote(id, instruction);
+        plan = res;
+        planEl.textContent = res.plan || "（没有生成可执行的操作）";
+        planWrap.classList.remove("hidden");
+        const status = res.authorized ? "已授权" : "待确认";
+        reviewEl.innerHTML = `<div class="ai-review-head"><b class="${res.authorized ? "ok" : "warn"}">${status}</b><span>${escapeHtml(aiModeText(res.mode))}模式 · 共 ${res.rounds} 轮</span></div><div class="ai-review-note">${escapeHtml(res.review || "")}</div>`;
+      } catch (err) {
+        plan = null;
+        planWrap.classList.add("hidden");
+        reviewEl.classList.add("hidden");
+        resultEl.classList.remove("hidden");
+        resultEl.textContent = String(err);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function apply(): Promise<void> {
+      if (busy || !plan || !plan.plan.trim()) return;
+      setBusy(true);
+      try {
+        if (dirty) await save();
+        const res = await api.aiApplyNote(id, plan.plan);
+        resultEl.classList.remove("hidden");
+        resultEl.textContent = res.messages.length ? res.messages.join("\n") : "已执行";
+        applied = true;
+        try {
+          const dto = await api.getNote(id);
+          note = { ...dto };
+          editor.value = dto.content;
+          lastSaved = dto.content;
+          dirty = false;
+          saveFailed = false;
+          updateFoot();
+          applyVisual();
+          renderMenu();
+          if (mode === "preview") {
+            setPreview(false);
+            setPreview(true);
+          }
+        } catch {
+          // 便签已被删除：关闭对话框
+          mask.remove();
+          return;
+        }
+        toast("AI 智能增强已执行");
+      } catch (err) {
+        resultEl.classList.remove("hidden");
+        resultEl.textContent = String(err);
+      } finally {
+        setBusy(false);
+      }
+    }
+
     mask.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
       if (t === mask || t.dataset.v === "close") {
         mask.remove();
         return;
       }
-      const modeBtn = t.closest("[data-ai]") as HTMLElement | null;
-      if (modeBtn?.dataset.ai) {
-        const m = modeBtn.dataset.ai as "summary" | "todos";
-        resultEl.classList.remove("hidden");
-        actionsEl.classList.add("hidden");
-        resultEl.textContent = m === "todos" ? "正在提取待办…" : "正在总结要点…";
-        mask.querySelectorAll("[data-ai]").forEach((b) => ((b as HTMLButtonElement).disabled = true));
-        void api
-          .aiOrganizeNote(id, m)
-          .then((text) => {
-            lastText = text;
-            resultEl.textContent = text;
-            actionsEl.classList.remove("hidden");
-          })
-          .catch((err) => {
-            resultEl.textContent = String(err);
-          })
-          .finally(() => {
-            mask.querySelectorAll("[data-ai]").forEach((b) => ((b as HTMLButtonElement).disabled = false));
-          });
+      const quick = t.closest("[data-ai-quick]") as HTMLElement | null;
+      if (quick?.dataset.aiQuick) {
+        inputEl.value = quick.dataset.aiQuick === "todos" ? "提取待办" : "总结要点";
+        void generate();
         return;
       }
-      const act = (t.closest("[data-ai-act]") as HTMLElement | null)?.dataset.aiAct;
-      if (act === "copy") {
-        void (async () => {
-          try {
-            await navigator.clipboard.writeText(lastText);
-            toast("已复制");
-          } catch {
-            toast("复制失败，请手动选中文字复制");
-          }
-        })();
+      if (t.closest(".ai-generate")) {
+        void generate();
+        return;
       }
-      if (act === "append" && lastText) {
-        editor.value = `${editor.value.trimEnd()}\n\n${lastText}\n`;
-        dirty = true;
-        updateFoot();
-        void save().then(() => {
-          if (mode === "preview") {
-            setPreview(false);
-            setPreview(true);
-          }
-          mask.remove();
-          toast("已追加到便签");
-        });
+      if (t.closest(".ai-confirm")) {
+        void apply();
       }
     });
+    inputEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void generate();
+      }
+    });
+    setTimeout(() => inputEl.focus(), 50);
   }
 
   function openMenu(open: boolean): void {

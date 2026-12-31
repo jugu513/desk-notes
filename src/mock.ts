@@ -59,7 +59,7 @@ function defaultSettings(): T.Settings {
     backup_keep: 10,
     last_backup: null,
     lock: { enabled: false, salt: "", hash: "" },
-    ai: { enabled: true, base_url: "", model: "", api_key: "" },
+    ai: { enabled: true, mode: "standard", base_url: "", model: "", api_key: "" },
   };
 }
 
@@ -159,6 +159,171 @@ const templates: Record<string, string> = {
   shopping: "## 购物清单\n\n- [ ] \n- [ ] \n- [ ] \n",
   week: "## 本周计划\n\n### 重要的事\n\n- [ ] \n\n### 其他\n\n- [ ] \n",
 };
+
+const AI_MODES = ["fast", "standard", "precise"];
+const DSL_OPS = ["append", "prepend", "replace", "tag", "color", "pin", "remind", "create", "delete"];
+const DSL_COLORS: Record<string, string> = {
+  yellow: "黄色",
+  pink: "粉色",
+  blue: "蓝色",
+  green: "绿色",
+  purple: "紫色",
+  orange: "橙色",
+  gray: "灰色",
+};
+
+function aiValidMode(m: unknown): string {
+  return typeof m === "string" && AI_MODES.includes(m) ? m : "standard";
+}
+
+function dslEscape(s: string): string {
+  return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, "\\n").replace(/\t/g, "\\t");
+}
+
+function dslTokenize(line: string): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < line.length) {
+    const c = line[i];
+    if (/\s/.test(c)) {
+      i++;
+      continue;
+    }
+    if (c === '"') {
+      i++;
+      let s = "";
+      let closed = false;
+      while (i < line.length) {
+        const ch = line[i];
+        if (ch === "\\") {
+          const n = line[i + 1];
+          if (n === undefined) throw new Error("双引号里的反斜杠后面缺少内容");
+          if (n === '"') s += '"';
+          else if (n === "\\") s += "\\";
+          else if (n === "n") s += "\n";
+          else if (n === "t") s += "\t";
+          else s += "\\" + n;
+          i += 2;
+          continue;
+        }
+        if (ch === '"') {
+          closed = true;
+          i++;
+          break;
+        }
+        s += ch;
+        i++;
+      }
+      if (!closed) throw new Error("双引号没有闭合");
+      out.push(s);
+      continue;
+    }
+    let s = "";
+    while (i < line.length && !/\s/.test(line[i])) {
+      s += line[i];
+      i++;
+    }
+    out.push(s);
+  }
+  return out;
+}
+
+interface MockDslOp {
+  line: number;
+  name: string;
+  args: string[];
+}
+
+function parseMockPlan(plan: string): MockDslOp[] {
+  const ops: MockDslOp[] = [];
+  const lines = plan.split(/\r?\n/);
+  for (let idx = 0; idx < lines.length; idx++) {
+    const ln = idx + 1;
+    const line = lines[idx].trim();
+    if (!line || line.startsWith("#")) continue;
+    let tokens: string[];
+    try {
+      tokens = dslTokenize(line);
+    } catch (e) {
+      throw new Error(`第 ${ln} 行：${(e as Error).message}`);
+    }
+    if (!tokens.length) continue;
+    const name = tokens[0];
+    if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error(`第 ${ln} 行：操作名只能用小写英文，例如 append、replace`);
+    if (!DSL_OPS.includes(name)) throw new Error(`第 ${ln} 行：不认识的操作「${name}」`);
+    const args = tokens.slice(1);
+    if (name === "append" || name === "prepend") {
+      if (args.length !== 1) throw new Error(`第 ${ln} 行：${name} 需要 1 个文本参数`);
+    } else if (name === "replace") {
+      if (args.length !== 3 || args[1] !== "->") throw new Error(`第 ${ln} 行：replace 的写法是 replace "旧" -> "新"`);
+      if (!args[0]) throw new Error(`第 ${ln} 行：replace 的旧文本不能为空`);
+    } else if (name === "color") {
+      if (args.length !== 1 || !DSL_COLORS[args[0]]) throw new Error(`第 ${ln} 行：color 只能是 ${Object.keys(DSL_COLORS).join(" / ")}`);
+    } else if (name === "pin") {
+      if (args.length !== 1 || (args[0] !== "true" && args[0] !== "false")) throw new Error(`第 ${ln} 行：pin 只能是 true 或 false`);
+    } else if (name === "remind") {
+      if (args.length !== 1 || (args[0] !== "off" && !/^[1-9]\d*$/.test(args[0]))) throw new Error(`第 ${ln} 行：remind 只能是大于 0 的分钟数或 off`);
+    } else if (name === "create") {
+      if (args.length !== 1 || !args[0].trim()) throw new Error(`第 ${ln} 行：create 需要 1 个非空的内容参数`);
+    } else if (name === "delete") {
+      if (args.length !== 0) throw new Error(`第 ${ln} 行：delete 不需要参数`);
+    }
+    ops.push({ line: ln, name, args });
+  }
+  return ops;
+}
+
+function mockAiPlan(note: T.NoteDto, instruction: string, modeRaw: unknown): T.AiPlan {
+  const mode = aiValidMode(modeRaw);
+  const lines = note.content.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const nonHeading = lines.filter((l) => !l.startsWith("#"));
+  const esc = dslEscape;
+  let dsl = "";
+  if (/总结|要点/.test(instruction)) {
+    const picked = nonHeading
+      .map((l) => l.replace(/^[-*>]\s*(\[[ xX]\])?\s*/, "").trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    const items = (picked.length ? picked : [instruction]).map((t, i) => `${i + 1}. ${t}`);
+    dsl = `append "${esc(items.join("\n"))}"`;
+  } else if (/待办/.test(instruction)) {
+    const tasks = lines
+      .filter((l) => /^[-*]\s*\[[ xX]\]\s*/.test(l))
+      .map((l) => l.replace(/^[-*]\s*\[[ xX]\]\s*/, "").trim())
+      .filter(Boolean);
+    const picked = (tasks.length ? tasks : nonHeading.map((l) => l.replace(/^[-*>]\s*/, "").trim()).filter(Boolean)).slice(0, 3);
+    const items = (picked.length ? picked : [instruction]).map((t) => `- [ ] ${t}`);
+    dsl = `append "${esc(items.join("\n"))}"`;
+  } else if (/标签/.test(instruction)) {
+    const m = /标签[：:\s]*(.*)$/.exec(instruction);
+    const raw = (m ? m[1] : "").trim();
+    const tags = raw.split(/[,，、\s]+/).map((t) => t.trim()).filter(Boolean);
+    const use = tags.length ? tags : ["重点"];
+    dsl = `tag ${use.map((t) => `"${esc(t)}"`).join(" ")}`;
+  } else if (/提醒/.test(instruction)) {
+    dsl = "remind 30";
+  } else if (/重命名|标题/.test(instruction)) {
+    const first = lines[0] || "";
+    const m = /(?:改为|改成|命名为|重命名为|标题为)\s*[「“"']?([^」”"']+)[」”"']?/.exec(instruction);
+    const newTitle = (m ? m[1] : instruction.replace(/^(重命名|标题|改标题)/, "")).trim();
+    if (first && newTitle) dsl = `replace "${esc(first)}" -> "${esc(`# ${newTitle}`)}"`;
+    else dsl = `tag "${esc(newTitle || "标题")}"`;
+  } else if (/新建|创建/.test(instruction)) {
+    const text = instruction.replace(/^(请)?(新建|创建|新开|写)(一张|一个)?(便签)?[：:\s]*/, "").trim() || instruction;
+    dsl = `create "${esc(text)}"`;
+  } else if (/删除|删掉/.test(instruction)) {
+    dsl = "delete";
+  } else {
+    dsl = `append "${esc(instruction)}"`;
+  }
+  if (mode === "fast") {
+    return { mode, plan: dsl, review: "快速模式：直接生成，未做复核", authorized: true, rounds: 1 };
+  }
+  if (mode === "precise") {
+    return { mode, plan: dsl, review: "复核通过：经过多轮复核，计划满足需求且操作合法完整", authorized: true, rounds: 3 };
+  }
+  return { mode, plan: dsl, review: "复核通过：计划满足需求，操作名与参数合法完整", authorized: true, rounds: 2 };
+}
 
 export async function mockInvoke(cmd: string, args: Record<string, any>): Promise<any> {
   const s = load();
@@ -314,7 +479,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     }
     case "ai_organize_note": {
       requireUnlocked();
-      if (!s.settings.ai.enabled) throw new Error("AI 功能未开启，请到 设置 → AI 打开");
+      if (!s.settings.ai.enabled) throw new Error("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
       const n = s.notes[args.id];
       if (!n) throw new Error("便签不存在");
       if (!n.content.trim()) throw new Error("这张便签还是空的");
@@ -324,6 +489,125 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       }
       const lines = n.content.split(/\r?\n/).map((l) => l.trim().replace(/^#+\s*/, "")).filter(Boolean).slice(0, 3);
       return lines.map((l, i) => `${i + 1}. ${l}`).join("\n");
+    }
+    case "ai_plan_note": {
+      requireUnlocked();
+      if (!s.settings.ai.enabled) throw new Error("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+      const instruction = String(args.instruction ?? "").trim();
+      if (!instruction) throw new Error("请先写一句想让 AI 智能增强做的事");
+      if (Array.from(instruction).length > 500) throw new Error("指令太长了，最多 500 字");
+      const n = s.notes[args.id];
+      if (!n) throw new Error("便签不存在");
+      return mockAiPlan(n, instruction, s.settings.ai.mode);
+    }
+    case "ai_apply_note": {
+      requireUnlocked();
+      const ops = parseMockPlan(String(args.plan ?? ""));
+      if (!ops.length) throw new Error("计划里没有可执行的操作");
+      const n = s.notes[args.id];
+      if (!n) throw new Error("便签不存在");
+      const messages: string[] = [];
+      const original = n.content;
+      let content = original;
+      let metaChanged = false;
+      let deleteAfter = false;
+      for (const op of ops) {
+        const arg = op.args[0];
+        if (op.name === "append") {
+          const base = content.trimEnd();
+          content = base ? `${base}\n\n${arg}\n` : `${arg}\n`;
+          messages.push("已追加内容到便签末尾");
+        } else if (op.name === "prepend") {
+          const base = content.trimStart();
+          content = base ? `${arg}\n\n${base}` : `${arg}\n`;
+          messages.push("已插入内容到便签开头");
+        } else if (op.name === "replace") {
+          const old = op.args[0];
+          const next = op.args[2];
+          const count = content.split(old).length - 1;
+          if (count > 0) {
+            content = content.split(old).join(next);
+            messages.push(`已替换 ${count} 处「${old.slice(0, 12)}」`);
+          } else {
+            messages.push(`没有找到要替换的内容「${old.slice(0, 12)}」`);
+          }
+        } else if (op.name === "tag") {
+          n.tags = Array.from(new Set(op.args.map((t) => t.trim()).filter(Boolean))).sort();
+          metaChanged = true;
+          messages.push(op.args.length ? `已设置标签：${n.tags.join("、")}` : "已清空标签");
+        } else if (op.name === "color") {
+          n.color = arg;
+          metaChanged = true;
+          messages.push(`颜色已改为${DSL_COLORS[arg]}`);
+        } else if (op.name === "pin") {
+          n.pinned = arg === "true";
+          metaChanged = true;
+          messages.push(n.pinned ? "已置顶" : "已取消置顶");
+        } else if (op.name === "remind") {
+          if (arg === "off") {
+            n.remind_at = null;
+            n.reminded = false;
+            messages.push("已清除提醒");
+          } else {
+            n.remind_at = new Date(Date.now() + Number(arg) * 60000).toISOString();
+            n.reminded = false;
+            messages.push(`已设置 ${arg} 分钟后提醒`);
+          }
+          metaChanged = true;
+        } else if (op.name === "create") {
+          let id = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
+          const base = `${id.slice(0, 8)}-${id.slice(8, 14)}`;
+          id = base;
+          let ci = 2;
+          while (s.notes[id]) id = `${base}-${ci++}`;
+          const now = nowIso();
+          const created: T.NoteDto = {
+            id,
+            content: arg,
+            title: noteTitle(arg),
+            preview: notePreview(arg),
+            created_at: now,
+            updated_at: now,
+            color: s.settings.default_color,
+            pinned: s.settings.default_pinned,
+            opacity: s.settings.default_opacity,
+            font_size: s.settings.default_font_size,
+            tags: [],
+            remind_at: null,
+            reminded: false,
+            visible: true,
+            collapsed: false,
+            window: null,
+            word_count: wc(arg),
+          };
+          s.notes[id] = created;
+          messages.push(`已新建便签「${created.title}」`);
+        } else if (op.name === "delete") {
+          deleteAfter = true;
+        }
+      }
+      if (content !== original) {
+        const list = s.history![n.id] || [];
+        if (n.content && n.content !== content) {
+          const at = `${new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 17)}`;
+          list.unshift({ at, size: new Blob([n.content]).size, preview: notePreview(n.content).slice(0, 40) || "（空白）", content: n.content });
+          s.history![n.id] = list.slice(0, 10);
+        }
+        n.content = content;
+        n.title = noteTitle(content);
+        n.preview = notePreview(content);
+        n.word_count = wc(content);
+        n.updated_at = nowIso();
+      }
+      if (deleteAfter) {
+        delete s.notes[n.id];
+        messages.push("已删除当前便签到回收站");
+      }
+      save(s);
+      if (content !== original && !deleteAfter) emit("note-saved", { id: n.id });
+      if (metaChanged && !deleteAfter) emit("note-meta-changed", { id: n.id });
+      emit("notes-changed");
+      return { messages } satisfies T.AiApplyResult;
     }
     case "update_note_meta": {
       requireUnlocked();

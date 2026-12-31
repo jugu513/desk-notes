@@ -116,7 +116,7 @@ try {
 
   await note.close();
 
-  // 2.5 历史版本、AI 整理、快速记录
+  // 2.5 历史版本、AI 智能增强、快速记录
   const note2 = await ctx.newPage();
   attach(note2, "note2");
   await note2.goto(`${BASE}/?view=note&id=${encodeURIComponent(noteId)}`);
@@ -132,16 +132,24 @@ try {
 
   await note2.click('[data-act="menu"]');
   await note2.waitForSelector(".note-menu:not(.hidden)");
+  check((await note2.locator('.note-menu [data-act="ai"]').textContent()) === "AI 智能增强", "便签菜单显示 AI 智能增强");
   await note2.click('.note-menu [data-act="ai"]');
   await note2.waitForSelector(".ai-box");
-  await note2.click('.ai-box [data-ai="todos"]');
-  await note2.waitForSelector(".ai-result-actions:not(.hidden)");
-  const aiText = (await note2.locator(".ai-result").textContent()) || "";
-  check(aiText.includes("- [ ]"), "AI 提取待办显示结果");
-  await note2.click('.ai-box [data-ai-act="append"]');
-  await note2.waitForTimeout(300);
+  check((await note2.locator(".ai-box h3").textContent()) === "AI 智能增强", "AI 智能增强弹窗标题");
+  await note2.fill(".ai-input", "提取待办");
+  await note2.click(".ai-generate");
+  await note2.waitForSelector(".ai-plan-wrap:not(.hidden)");
+  const planText = (await note2.locator(".ai-plan").textContent()) || "";
+  check(planText.includes("append"), "AI 智能增强生成 DSL 计划");
+  const reviewText = (await note2.locator(".ai-review").textContent()) || "";
+  check(reviewText.includes("已授权") || reviewText.includes("待确认"), "AI 智能增强显示复核授权状态");
+  await note2.click(".ai-confirm");
+  await note2.waitForSelector(".ai-result:not(.hidden)");
+  await note2.waitForTimeout(350);
   const appended = await note2.inputValue(".editor");
-  check((appended.match(/- \[ \] 写周报/g) || []).length >= 2, "AI 结果追加到便签");
+  check(appended.includes("- [ ]"), "AI 智能增强确认执行后编辑器包含待办");
+  await note2.click('.ai-box [data-v="close"]');
+  await note2.waitForTimeout(100);
   await note2.close();
 
   const quick = await ctx.newPage();
@@ -225,16 +233,22 @@ try {
 
   await settings.click('.nav-item[data-tab="ai"]');
   await settings.waitForSelector("#ai-model");
+  check((await settings.locator('.nav-item[data-tab="ai"]').textContent()).includes("AI 智能增强"), "设置页签名为 AI 智能增强");
+  await settings.click('[data-ai-mode="precise"]');
   await settings.fill("#ai-model", "my-model");
   await settings.fill("#ai-key", "sk-test");
   await settings.click("#save-ai");
   await settings.waitForTimeout(250);
   const aiSaved = await settings.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).settings.ai);
-  check(aiSaved.model === "my-model" && aiSaved.api_key === "sk-test", "保存 AI 设置");
+  check(aiSaved.model === "my-model" && aiSaved.api_key === "sk-test", "保存 AI 智能增强设置");
+  check(aiSaved.mode === "precise", "AI 智能增强模式保存为精准");
   await settings.fill("#ai-model", "");
   await settings.fill("#ai-key", "");
+  await settings.click('[data-ai-mode="standard"]');
   await settings.click("#save-ai");
   await settings.waitForTimeout(250);
+  const aiStandard = await settings.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).settings.ai);
+  check(aiStandard.mode === "standard", "AI 智能增强模式切回标准");
 
   await settings.click('.nav-item[data-tab="about"]');
   await settings.waitForSelector(".qr-row img");

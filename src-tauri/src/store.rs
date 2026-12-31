@@ -753,19 +753,20 @@ impl Store {
                 return Err("热键不能为空".into());
             }
         }
+        s.ai.mode = crate::ai::valid_mode(&s.ai.mode);
         s.ai.base_url = s.ai.base_url.trim().trim_end_matches('/').to_string();
         if !s.ai.base_url.is_empty()
             && !(s.ai.base_url.starts_with("http://") || s.ai.base_url.starts_with("https://"))
         {
-            return Err("AI 接口地址要以 http:// 或 https:// 开头".into());
+            return Err("AI 智能增强接口地址要以 http:// 或 https:// 开头".into());
         }
         s.ai.model = s.ai.model.trim().to_string();
         if s.ai.model.chars().count() > 60 {
-            return Err("AI 模型名太长，最多 60 个字符".into());
+            return Err("AI 智能增强模型名太长，最多 60 个字符".into());
         }
         s.ai.api_key = s.ai.api_key.trim().to_string();
         if s.ai.api_key.chars().count() > 200 {
-            return Err("AI 密钥太长".into());
+            return Err("AI 智能增强密钥太长".into());
         }
         self.settings = s;
         self.save_settings_file()?;

@@ -13,6 +13,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
   let tab: STab = "general";
   let locked = false;
   let hotkeyErrors: string[] = [];
+  let aiMode = "standard";
 
   root.innerHTML = `
     <div class="app-shell settings-shell">
@@ -21,7 +22,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <nav class="nav">
           <button class="nav-item" data-tab="general">通用</button>
           <button class="nav-item" data-tab="appearance">外观</button>
-          <button class="nav-item" data-tab="ai">AI</button>
+          <button class="nav-item" data-tab="ai">AI 智能增强</button>
           <button class="nav-item" data-tab="data">数据</button>
           <button class="nav-item" data-tab="about">关于</button>
         </nav>
@@ -42,9 +43,14 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
   const lockScreen = $(".lock-screen", root);
   const lockInput = $(".lock-input", root) as HTMLInputElement;
 
+  function normalizeAiMode(m: string | undefined): string {
+    return m === "fast" || m === "precise" ? m : "standard";
+  }
+
   async function load(): Promise<void> {
     const boot = await api.bootstrap();
     settings = boot.settings;
+    aiMode = normalizeAiMode(settings.ai?.mode);
     locked = boot.locked;
     if (locked) {
       lockScreen.classList.remove("hidden");
@@ -147,13 +153,29 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
 
   function renderAi(): void {
     const s = settings!;
-    const ai = s.ai || { enabled: true, base_url: "", model: "", api_key: "" };
+    const ai = s.ai || { enabled: true, mode: "standard", base_url: "", model: "", api_key: "" };
+    const mode = normalizeAiMode(aiMode);
+    const modes: { key: string; name: string; desc: string }[] = [
+      { key: "fast", name: "快速", desc: "一轮完成，直接生成计划，不复核" },
+      { key: "standard", name: "标准", desc: "生成后复核一轮（默认）" },
+      { key: "precise", name: "精准", desc: "多轮复核，直到通过或达到上限" },
+    ];
     content.innerHTML = `
-      <header class="topbar"><div><h1>AI</h1><p class="sub">便签 AI 整理，纯文本对话</p></div>
-        <div class="toolbar"><button class="btn btn-primary" id="save-ai">保存 AI 设置</button></div></header>
+      <header class="topbar"><div><h1>AI 智能增强</h1><p class="sub">先出计划，复核授权后再执行，纯文本对话</p></div>
+        <div class="toolbar"><button class="btn btn-primary" id="save-ai">保存 AI 智能增强设置</button></div></header>
       <div class="panel">
-        <label class="switch-row"><div><b>启用 AI</b><span>关闭后便签菜单里的「AI 整理」会提示未开启</span></div>
+        <label class="switch-row"><div><b>启用 AI 智能增强</b><span>关闭后便签菜单里的「AI 智能增强」会提示未开启</span></div>
           <input type="checkbox" id="ai-enabled" ${ai.enabled ? "checked" : ""} /></label>
+      </div>
+      <div class="panel">
+        <h3>模式</h3>
+        <p class="panel-sub">控制生成计划后的复核次数，越精准调用次数越多。</p>
+        <div class="seg" id="ai-mode-seg">
+          ${modes.map((m) => `<button class="seg-btn ${mode === m.key ? "on" : ""}" data-ai-mode="${m.key}">${m.name}</button>`).join("")}
+        </div>
+        <div class="ai-mode-desc">
+          ${modes.map((m) => `<div class="${mode === m.key ? "on" : ""}" data-ai-mode-desc="${m.key}"><b>${m.name}${m.key === "standard" ? "（默认）" : ""}</b><span>${m.desc}</span></div>`).join("")}
+        </div>
       </div>
       <div class="panel">
         <h3>接口</h3>
@@ -163,7 +185,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           <label>模型<input type="text" id="ai-model" placeholder="留空用内置：lite" value="${escapeHtml(ai.model)}" /></label>
           <label>密钥<input type="password" id="ai-key" placeholder="留空用内置密钥" value="${escapeHtml(ai.api_key)}" /></label>
         </div>
-        <p class="panel-sub">AI 只做纯文本对话，不读图片。密钥只存在本机 <code>settings.json</code>，备份和导出时不会带上密钥。便签菜单 →「AI 整理」可以把当前便签总结成要点或提取待办。</p>
+        <p class="panel-sub">AI 智能增强只做纯文本对话，不读图片。密钥只存在本机 <code>settings.json</code>，备份和导出时不会带上密钥。便签菜单 →「AI 智能增强」会先按你的指令生成操作计划（追加、替换、标签、颜色、置顶、提醒、新建、删除），复核授权后由你确认执行。</p>
       </div>`;
   }
 
@@ -333,6 +355,13 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       void save({ theme: themeBtn.dataset.theme as Settings["theme"] });
       return;
     }
+    const aiModeBtn = t.closest("button[data-ai-mode]") as HTMLElement | null;
+    if (aiModeBtn?.dataset.aiMode) {
+      aiMode = normalizeAiMode(aiModeBtn.dataset.aiMode);
+      content.querySelectorAll("button[data-ai-mode]").forEach((el) => el.classList.toggle("on", (el as HTMLElement).dataset.aiMode === aiMode));
+      content.querySelectorAll("[data-ai-mode-desc]").forEach((el) => el.classList.toggle("on", (el as HTMLElement).dataset.aiModeDesc === aiMode));
+      return;
+    }
     const colorBtn = t.closest("button.swatch[data-color]") as HTMLElement | null;
     if (colorBtn?.dataset.color) {
       void save({ default_color: colorBtn.dataset.color });
@@ -363,13 +392,16 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         {
           ai: {
             enabled: (document.getElementById("ai-enabled") as HTMLInputElement)?.checked ?? true,
+            mode: normalizeAiMode(aiMode),
             base_url: (document.getElementById("ai-base") as HTMLInputElement)?.value.trim() || "",
             model: (document.getElementById("ai-model") as HTMLInputElement)?.value.trim() || "",
             api_key: (document.getElementById("ai-key") as HTMLInputElement)?.value.trim() || "",
           },
         },
-        "AI 设置已保存",
-      );
+        "AI 智能增强设置已保存",
+      ).then(() => {
+        if (settings) aiMode = normalizeAiMode(settings.ai?.mode);
+      });
       return;
     }
     if (id === "save-hotkeys") {
@@ -510,7 +542,10 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     const t = e.target as HTMLElement;
     if (t.id === "set-autostart") void save({ autostart: (t as HTMLInputElement).checked }, "已保存");
     if (t.id === "ai-enabled" && settings) {
-      void save({ ai: { ...(settings.ai || { enabled: true, base_url: "", model: "", api_key: "" }), enabled: (t as HTMLInputElement).checked } }, "已保存");
+      void save(
+        { ai: { ...(settings.ai || { enabled: true, mode: "standard", base_url: "", model: "", api_key: "" }), mode: normalizeAiMode(aiMode), enabled: (t as HTMLInputElement).checked } },
+        "已保存",
+      );
     }
     if (t.id === "set-dock") void save({ dock_edge: (t as HTMLInputElement).checked });
     if (t.id === "set-pinned") void save({ default_pinned: (t as HTMLInputElement).checked });
@@ -561,6 +596,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
   });
   await onEvent("settings-changed", (s: Settings) => {
     settings = s;
+    aiMode = normalizeAiMode(s.ai?.mode);
     applyAppTheme(s.theme);
     if (!locked) render();
   });
