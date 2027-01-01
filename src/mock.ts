@@ -1,7 +1,10 @@
 import type * as T from "./types";
 
 const KEY = "notestick-mock-v1";
+const BROKEN_KEY = "notestick-mock-broken-v1";
 const PW_KEY = "notestick-mock-pw";
+const NOTE_COLORS = ["yellow", "pink", "blue", "green", "purple", "orange", "gray"];
+const AI_BASE_ERROR = "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
 
 interface MockState {
   notes: Record<string, T.NoteDto>;
@@ -125,21 +128,189 @@ function seedState(): MockState {
   return { notes: { [id]: note }, settings: defaultSettings(), countdowns: [cd], images: {}, locked: false, history: {}, aiHistory: [] };
 }
 
-function load(): MockState {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as MockState;
-      parsed.settings = { ...defaultSettings(), ...parsed.settings };
-      parsed.settings.ai = { ...defaultSettings().ai, ...(parsed.settings.ai || {}) };
-      parsed.history = parsed.history || {};
-      parsed.aiHistory = parsed.aiHistory || [];
-      return parsed;
+function isPlainObject(v: unknown): v is Record<string, any> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function validAiBase(base: string): boolean {
+  if (base.startsWith("https://")) return true;
+  for (const prefix of ["http://localhost", "http://127.0.0.1"]) {
+    if (base.startsWith(prefix)) {
+      const rest = base.slice(prefix.length);
+      if (rest === "" || rest.startsWith(":") || rest.startsWith("/")) return true;
     }
-  } catch {
-    /* ignore */
   }
-  const s = seedState();
+  return false;
+}
+
+function normalizeAi(raw: unknown): T.AiSettings {
+  const d = defaultSettings().ai;
+  const a = isPlainObject(raw) ? raw : {};
+  return {
+    enabled: typeof a.enabled === "boolean" ? a.enabled : d.enabled,
+    mode: aiValidMode(a.mode),
+    base_url: typeof a.base_url === "string" ? a.base_url : d.base_url,
+    model: typeof a.model === "string" ? a.model : d.model,
+    api_key: typeof a.api_key === "string" ? a.api_key : d.api_key,
+  };
+}
+
+function normalizeSettings(raw: unknown): T.Settings {
+  const d = defaultSettings();
+  const s = isPlainObject(raw) ? raw : {};
+  const lockRaw = isPlainObject(s.lock) ? s.lock : {};
+  const sizeRaw = Array.isArray(s.default_size) ? s.default_size : d.default_size;
+  return {
+    version: typeof s.version === "number" ? s.version : d.version,
+    theme: s.theme === "light" || s.theme === "dark" || s.theme === "system" ? s.theme : d.theme,
+    default_color: typeof s.default_color === "string" && NOTE_COLORS.includes(s.default_color) ? s.default_color : d.default_color,
+    default_opacity: typeof s.default_opacity === "number" && Number.isFinite(s.default_opacity) ? Math.min(1, Math.max(0.3, s.default_opacity)) : d.default_opacity,
+    default_pinned: typeof s.default_pinned === "boolean" ? s.default_pinned : d.default_pinned,
+    default_size: [Number(sizeRaw[0]) || d.default_size[0], Number(sizeRaw[1]) || d.default_size[1]],
+    default_font_size: typeof s.default_font_size === "number" && Number.isFinite(s.default_font_size) ? Math.min(40, Math.max(10, s.default_font_size)) : d.default_font_size,
+    autostart: typeof s.autostart === "boolean" ? s.autostart : d.autostart,
+    dock_edge: typeof s.dock_edge === "boolean" ? s.dock_edge : d.dock_edge,
+    hotkey_new: typeof s.hotkey_new === "string" && s.hotkey_new.trim() ? s.hotkey_new : d.hotkey_new,
+    hotkey_toggle_all: typeof s.hotkey_toggle_all === "string" && s.hotkey_toggle_all.trim() ? s.hotkey_toggle_all : d.hotkey_toggle_all,
+    hotkey_manager: typeof s.hotkey_manager === "string" && s.hotkey_manager.trim() ? s.hotkey_manager : d.hotkey_manager,
+    hotkey_quick: typeof s.hotkey_quick === "string" && s.hotkey_quick.trim() ? s.hotkey_quick : d.hotkey_quick,
+    data_dir: typeof s.data_dir === "string" ? s.data_dir : d.data_dir,
+    backup_keep: typeof s.backup_keep === "number" && Number.isFinite(s.backup_keep) ? Math.min(100, Math.max(1, s.backup_keep)) : d.backup_keep,
+    last_backup: typeof s.last_backup === "string" ? s.last_backup : null,
+    lock: {
+      enabled: Boolean(lockRaw.enabled),
+      salt: typeof lockRaw.salt === "string" ? lockRaw.salt : "",
+      hash: typeof lockRaw.hash === "string" ? lockRaw.hash : "",
+    },
+    ai: normalizeAi(s.ai),
+  };
+}
+
+function normalizeNote(key: string, raw: unknown): T.NoteDto | null {
+  if (!isPlainObject(raw)) return null;
+  const now = nowIso();
+  const content = typeof raw.content === "string" ? raw.content : "";
+  return {
+    id: typeof raw.id === "string" && raw.id ? raw.id : key,
+    content,
+    title: typeof raw.title === "string" && raw.title ? raw.title : noteTitle(content),
+    preview: typeof raw.preview === "string" ? raw.preview : notePreview(content),
+    created_at: typeof raw.created_at === "string" && raw.created_at ? raw.created_at : now,
+    updated_at: typeof raw.updated_at === "string" && raw.updated_at ? raw.updated_at : now,
+    color: typeof raw.color === "string" && NOTE_COLORS.includes(raw.color) ? raw.color : "yellow",
+    pinned: typeof raw.pinned === "boolean" ? raw.pinned : true,
+    opacity: typeof raw.opacity === "number" && Number.isFinite(raw.opacity) ? Math.min(1, Math.max(0.3, raw.opacity)) : 0.94,
+    font_size: typeof raw.font_size === "number" && Number.isFinite(raw.font_size) ? Math.min(40, Math.max(10, raw.font_size)) : 15,
+    tags: Array.isArray(raw.tags) ? raw.tags.filter((t: unknown): t is string => typeof t === "string") : [],
+    remind_at: typeof raw.remind_at === "string" && raw.remind_at ? raw.remind_at : null,
+    reminded: Boolean(raw.reminded),
+    visible: typeof raw.visible === "boolean" ? raw.visible : true,
+    collapsed: Boolean(raw.collapsed),
+    window: isPlainObject(raw.window) ? (raw.window as T.WindowState) : null,
+    word_count: typeof raw.word_count === "number" && Number.isFinite(raw.word_count) ? raw.word_count : wc(content),
+  };
+}
+
+function normalizeCountdown(raw: unknown, index: number): T.CountdownDto | null {
+  if (!isPlainObject(raw)) return null;
+  const date = typeof raw.date === "string" ? raw.date : "";
+  const computedDays = daysOf(date);
+  const days = typeof raw.days === "number" && Number.isFinite(raw.days) ? raw.days : Number.isFinite(computedDays) ? computedDays : 0;
+  return {
+    id: typeof raw.id === "string" && raw.id ? raw.id : `cd-mock-${index}`,
+    title: typeof raw.title === "string" && raw.title ? raw.title : "未命名",
+    date,
+    mode: raw.mode === "elapsed" ? "elapsed" : "countdown",
+    color: typeof raw.color === "string" && NOTE_COLORS.includes(raw.color) ? raw.color : "pink",
+    on_desktop: Boolean(raw.on_desktop),
+    window: isPlainObject(raw.window) ? (raw.window as T.WindowState) : null,
+    created_at: typeof raw.created_at === "string" && raw.created_at ? raw.created_at : nowIso(),
+    days,
+    repeat: raw.repeat === "yearly" ? "yearly" : "none",
+  };
+}
+
+function normalizeHistory(raw: unknown): Record<string, (T.HistoryItem & { content?: string })[]> {
+  const out: Record<string, (T.HistoryItem & { content?: string })[]> = {};
+  if (!isPlainObject(raw)) return out;
+  for (const [id, list] of Object.entries(raw)) {
+    if (!Array.isArray(list)) continue;
+    out[id] = list.filter(isPlainObject).map((h) => ({
+      at: typeof h.at === "string" ? h.at : "",
+      size: typeof h.size === "number" && Number.isFinite(h.size) ? h.size : 0,
+      preview: typeof h.preview === "string" ? h.preview : "",
+      content: typeof h.content === "string" ? h.content : undefined,
+    }));
+  }
+  return out;
+}
+
+function normalizeAiHistory(raw: unknown): T.AiHistoryEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(isPlainObject).map((e) => ({
+    id: typeof e.id === "string" && e.id ? e.id : `h-${Date.now()}`,
+    at: typeof e.at === "string" ? e.at : "",
+    instruction: typeof e.instruction === "string" ? e.instruction : "",
+    mode: aiValidMode(e.mode),
+    plan: typeof e.plan === "string" ? e.plan : "",
+    review: typeof e.review === "string" ? e.review : "",
+    authorized: Boolean(e.authorized),
+    rounds: typeof e.rounds === "number" && Number.isFinite(e.rounds) ? e.rounds : 1,
+    choice: typeof e.choice === "string" ? e.choice : "",
+    messages: Array.isArray(e.messages) ? e.messages.filter((m: unknown): m is string => typeof m === "string") : [],
+    undoable: Boolean(e.undoable),
+    undone: Boolean(e.undone),
+    undo_note: typeof e.undo_note === "string" ? e.undo_note : "",
+    undo_data: typeof e.undo_data === "string" ? e.undo_data : "",
+  }));
+}
+
+function load(): MockState {
+  const raw = localStorage.getItem(KEY);
+  if (raw === null) {
+    const s = seedState();
+    save(s);
+    return s;
+  }
+  let parsed: unknown;
+  let parseFailed = false;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    parseFailed = true;
+  }
+  if (parseFailed || !isPlainObject(parsed)) {
+    localStorage.setItem(BROKEN_KEY, raw);
+    const s = seedState();
+    save(s);
+    return s;
+  }
+  const notes: Record<string, T.NoteDto> = {};
+  if (isPlainObject(parsed.notes)) {
+    for (const [key, value] of Object.entries(parsed.notes)) {
+      const n = normalizeNote(key, value);
+      if (n) notes[n.id] = n;
+    }
+  }
+  const countdowns = Array.isArray(parsed.countdowns)
+    ? parsed.countdowns.map((c, i) => normalizeCountdown(c, i)).filter((c): c is T.CountdownDto => Boolean(c))
+    : [];
+  const images: Record<string, string> = {};
+  if (isPlainObject(parsed.images)) {
+    for (const [key, value] of Object.entries(parsed.images)) {
+      if (typeof value === "string") images[key] = value;
+    }
+  }
+  const s: MockState = {
+    notes,
+    settings: normalizeSettings(parsed.settings),
+    countdowns,
+    images,
+    locked: Boolean(parsed.locked),
+    history: normalizeHistory(parsed.history),
+    aiHistory: normalizeAiHistory(parsed.aiHistory),
+  };
+  if (typeof parsed.quickClosed === "boolean") s.quickClosed = parsed.quickClosed;
   save(s);
   return s;
 }
@@ -758,7 +929,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         plan: `append "${dslEscape(generated)}"`,
         review: "一键智能整理：严格选项选择后直接生成",
         authorized: true,
-        rounds: 1,
+        rounds: 2,
         choice,
         messages: [msg],
         undoable: true,
@@ -969,7 +1140,36 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       return s.settings;
     case "save_settings": {
       const old = s.settings;
-      s.settings = { ...s.settings, ...args.settings, lock: old.lock, last_backup: old.last_backup, data_dir: old.data_dir };
+      const incoming = isPlainObject(args.settings) ? args.settings : {};
+      const next: T.Settings = {
+        ...old,
+        ...incoming,
+        lock: old.lock,
+        last_backup: old.last_backup,
+        data_dir: old.data_dir,
+        ai: { ...old.ai, ...(isPlainObject(incoming.ai) ? incoming.ai : {}) },
+      };
+      next.theme = next.theme === "light" || next.theme === "dark" || next.theme === "system" ? next.theme : "system";
+      next.default_color = NOTE_COLORS.includes(next.default_color) ? next.default_color : "yellow";
+      next.default_opacity = Math.min(1, Math.max(0.3, Number(next.default_opacity) || old.default_opacity));
+      next.default_font_size = Math.min(40, Math.max(10, Number(next.default_font_size) || old.default_font_size));
+      next.ai = {
+        enabled: typeof next.ai.enabled === "boolean" ? next.ai.enabled : old.ai.enabled,
+        mode: aiValidMode(next.ai.mode),
+        base_url: String(next.ai.base_url ?? "").trim().replace(/\/+$/, ""),
+        model: String(next.ai.model ?? "").trim(),
+        api_key: String(next.ai.api_key ?? "").trim(),
+      };
+      if (next.ai.base_url && !validAiBase(next.ai.base_url)) {
+        throw new Error(AI_BASE_ERROR);
+      }
+      if (Array.from(next.ai.model).length > 60) {
+        throw new Error("AI 智能增强模型名太长，最多 60 个字符");
+      }
+      if (Array.from(next.ai.api_key).length > 200) {
+        throw new Error("AI 智能增强密钥太长");
+      }
+      s.settings = next;
       save(s);
       emit("settings-changed", s.settings);
       return s.settings;

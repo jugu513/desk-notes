@@ -136,6 +136,16 @@ try {
   await note2.click('.note-menu [data-act="ai"]');
   await note2.waitForSelector(".ai-box");
   check((await note2.locator(".ai-box h3").textContent()) === "AI 智能增强", "AI 智能增强弹窗标题");
+  check((await note2.locator('.ai-box[role="dialog"][aria-modal="true"]').count()) === 1, "AI 智能增强弹窗带对话框语义");
+  await note2.waitForTimeout(100);
+  check(await note2.evaluate(() => document.activeElement?.classList.contains("ai-input")), "AI 智能增强弹窗打开聚焦输入框");
+  await note2.keyboard.press("Escape");
+  await note2.waitForTimeout(120);
+  check((await note2.locator(".ai-box").count()) === 0, "AI 智能增强弹窗按 Esc 关闭");
+  await note2.click('[data-act="menu"]');
+  await note2.waitForSelector(".note-menu:not(.hidden)");
+  await note2.click('.note-menu [data-act="ai"]');
+  await note2.waitForSelector(".ai-box");
   const beforeAi = await note2.inputValue(".editor");
   await note2.fill(".ai-input", "提取待办");
   await note2.click(".ai-generate");
@@ -156,6 +166,7 @@ try {
   await note2.waitForTimeout(400);
   check((await note2.inputValue(".editor")) === beforeAi, "撤回后便签内容恢复");
   check(((await note2.locator(".ai-hist-row").first().textContent()) || "").includes("已撤回"), "撤回后记录标记已撤回");
+  check((await note2.locator(".ai-hist-row").first().locator(".ai-undo").count()) === 0, "已撤回记录不再提供撤回按钮");
 
   await note2.click(".ai-oneclick");
   await note2.waitForTimeout(450);
@@ -164,6 +175,8 @@ try {
   check(((await note2.locator(".ai-result").textContent()) || "").includes("AI 判定"), "一键智能整理显示判定结果");
   await note2.waitForSelector(".ai-hist-row .ai-undo");
   check(((await note2.locator(".ai-hist-row").first().textContent()) || "").includes("一键智能整理"), "一键智能整理写入操作记录");
+  const quickRounds = await note2.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).aiHistory[0]?.rounds);
+  check(quickRounds === 2, "一键智能整理记录轮数=选项 1 次+内容生成 1 次");
   await note2.click(".ai-hist-row .ai-undo");
   await note2.waitForTimeout(400);
   check((await note2.inputValue(".editor")) === beforeAi, "一键智能整理可撤回");
@@ -261,13 +274,38 @@ try {
   const aiSaved = await settings.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).settings.ai);
   check(aiSaved.model === "my-model" && aiSaved.api_key === "sk-test", "保存 AI 智能增强设置");
   check(aiSaved.mode === "precise", "AI 智能增强模式保存为精准");
+
+  await settings.fill("#ai-base", "http://example.com/v1");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(200);
+  check(((await settings.locator("#app-toast").textContent()) || "").includes("为了安全"), "设置页拒绝明文 http 接口地址");
+  let aiAfterBad = await settings.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).settings.ai);
+  check(aiAfterBad.base_url === "", "非法 http 接口地址未写入设置");
+  await settings.fill("#ai-base", "ftp://example.com/v1");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(200);
+  check(((await settings.locator("#app-toast").textContent()) || "").includes("为了安全"), "设置页拒绝非法协议接口地址");
+  aiAfterBad = await settings.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).settings.ai);
+  check(aiAfterBad.base_url === "", "非法协议接口地址未写入设置");
+  await settings.fill("#ai-base", "https://example.com/v1");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(250);
+  let aiBaseSaved = await settings.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).settings.ai);
+  check(aiBaseSaved.base_url === "https://example.com/v1", "设置页可保存 https 接口地址");
+  await settings.fill("#ai-base", "http://localhost:8080/v1/");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(250);
+  aiBaseSaved = await settings.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).settings.ai);
+  check(aiBaseSaved.base_url === "http://localhost:8080/v1", "设置页可保存本机 localhost 接口地址并去掉末尾斜杠");
+
+  await settings.fill("#ai-base", "");
   await settings.fill("#ai-model", "");
   await settings.fill("#ai-key", "");
   await settings.click('[data-ai-mode="standard"]');
   await settings.click("#save-ai");
   await settings.waitForTimeout(250);
   const aiStandard = await settings.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).settings.ai);
-  check(aiStandard.mode === "standard", "AI 智能增强模式切回标准");
+  check(aiStandard.mode === "standard" && aiStandard.base_url === "", "AI 智能增强模式切回标准并清空接口地址");
 
   await settings.click('.nav-item[data-tab="about"]');
   await settings.waitForSelector(".qr-row img");
@@ -296,6 +334,51 @@ try {
   await settings.waitForTimeout(250);
   const lockDisabled = await settings.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).settings.lock.enabled === false);
   check(lockDisabled, "关闭应用锁");
+
+  // 5.5 mock 本地状态容错：缺字段与损坏数据
+  const resilient = await ctx.newPage();
+  attach(resilient, "resilient");
+  await resilient.goto(`${BASE}/?view=manager`);
+  await resilient.waitForSelector(".note-item");
+  await resilient.evaluate(() => {
+    localStorage.setItem(
+      "notestick-mock-v1",
+      JSON.stringify({
+        notes: { "20261231-200000": { content: "缺字段便签" } },
+        settings: {},
+        countdowns: [{ id: "cd-bad", title: "缺字段倒计时" }],
+        history: "broken",
+        aiHistory: {},
+      }),
+    );
+  });
+  await resilient.reload();
+  await resilient.waitForSelector(".note-item");
+  check(((await resilient.locator(".note-item strong").first().textContent()) || "").includes("缺字段便签"), "缺字段便签规范化后正常显示");
+  await resilient.click('.nav-item[data-tab="countdown"]');
+  await resilient.waitForSelector(".cd-item");
+  check(((await resilient.locator(".cd-item strong").first().textContent()) || "") === "缺字段倒计时", "缺字段倒计时规范化后正常显示");
+
+  await resilient.evaluate(() => {
+    localStorage.setItem("notestick-mock-v1", "{broken json");
+    localStorage.removeItem("notestick-mock-broken-v1");
+  });
+  await resilient.reload();
+  await resilient.waitForSelector(".note-item");
+  check(((await resilient.locator(".note-item strong").first().textContent()) || "") === "欢迎使用便签贴", "损坏 localStorage 后回退示例便签");
+  const brokenBackup = await resilient.evaluate(() => localStorage.getItem("notestick-mock-broken-v1"));
+  check(brokenBackup === "{broken json", "损坏数据备份到 notestick-mock-broken-v1");
+
+  await resilient.evaluate(() => {
+    localStorage.setItem("notestick-mock-v1", "[1,2,3]");
+    localStorage.removeItem("notestick-mock-broken-v1");
+  });
+  await resilient.reload();
+  await resilient.waitForSelector(".note-item");
+  const nonObjectBackup = await resilient.evaluate(() => localStorage.getItem("notestick-mock-broken-v1"));
+  check(nonObjectBackup === "[1,2,3]", "顶层非对象也备份原始值");
+  check(((await resilient.locator(".note-item strong").first().textContent()) || "") === "欢迎使用便签贴", "顶层非对象回退示例便签");
+  await resilient.close();
 
   // 6. 控制台错误
   check(errors.length === 0, `页面无报错${errors.length ? "：" + errors.slice(0, 5).join(" | ") : ""}`);

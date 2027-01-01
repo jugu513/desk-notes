@@ -2,7 +2,7 @@ import { api, onEvent } from "./api";
 import { renderMarkdown } from "./markdown";
 import { applyAppTheme, applyNoteTheme, NOTE_COLORS } from "./theme";
 import type { AiHistoryEntry, AiPlan, HistoryItem, NoteDto, Settings } from "./types";
-import { $, debounce, escapeHtml, iconSvg, modalConfirm, modalPrompt, toast, toLocalInputValue } from "./ui";
+import { $, bindModalDialog, debounce, escapeHtml, iconSvg, modalConfirm, modalPrompt, toast, toLocalInputValue } from "./ui";
 import {
   currentMonitorInfo,
   currentRect,
@@ -309,10 +309,11 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       <div class="modal-actions"><button class="btn" data-v="close">关闭</button></div>
     </div>`;
     document.body.appendChild(mask);
+    const closeDialog = bindModalDialog(mask, { initialFocus: '[data-v="close"]' });
     mask.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
       if (t === mask || t.dataset.v === "close") {
-        mask.remove();
+        closeDialog();
         return;
       }
       const btn = t.closest("[data-at]") as HTMLElement | null;
@@ -337,7 +338,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
             setPreview(false);
             setPreview(true);
           }
-          mask.remove();
+          closeDialog();
           toast("已恢复历史版本");
         } catch (err) {
           toast(String(err));
@@ -395,6 +396,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       </div>
     </div>`;
     document.body.appendChild(mask);
+    const closeDialog = bindModalDialog(mask, { initialFocus: ".ai-input" });
     const inputEl = mask.querySelector(".ai-input") as HTMLInputElement;
     const generateBtn = mask.querySelector(".ai-generate") as HTMLButtonElement;
     const confirmBtn = mask.querySelector(".ai-confirm") as HTMLButtonElement;
@@ -486,7 +488,9 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       setBusy(true);
       try {
         if (dirty) await save();
+        if (!mask.isConnected) return;
         const res = await api.aiPlanNote(id, instruction);
+        if (!mask.isConnected) return;
         plan = res;
         planInstruction = instruction;
         planEl.textContent = res.plan || "（没有生成可执行的操作）";
@@ -494,13 +498,14 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
         const status = res.authorized ? "已授权" : "待确认";
         reviewEl.innerHTML = `<div class="ai-review-head"><b class="${res.authorized ? "ok" : "warn"}">${status}</b><span>${escapeHtml(aiModeText(res.mode))}模式 · 共 ${res.rounds} 轮</span></div><div class="ai-review-note">${escapeHtml(res.review || "")}</div>`;
       } catch (err) {
+        if (!mask.isConnected) return;
         plan = null;
         planWrap.classList.add("hidden");
         reviewEl.classList.add("hidden");
         resultEl.classList.remove("hidden");
         resultEl.textContent = String(err);
       } finally {
-        setBusy(false);
+        if (mask.isConnected) setBusy(false);
       }
     }
 
@@ -509,22 +514,29 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       setBusy(true);
       try {
         if (dirty) await save();
+        if (!mask.isConnected) return;
         const res = await api.aiApplyNote(id, planInstruction, plan);
+        if (!mask.isConnected) {
+          await refreshNote();
+          return;
+        }
         resultEl.classList.remove("hidden");
         resultEl.textContent = res.messages.length ? res.messages.join("\n") : "已执行";
         applied = true;
         const ok = await refreshNote();
         if (!ok) {
-          mask.remove();
+          closeDialog();
           return;
         }
         await loadHistory();
+        if (!mask.isConnected) return;
         toast("AI 智能增强已执行");
       } catch (err) {
+        if (!mask.isConnected) return;
         resultEl.classList.remove("hidden");
         resultEl.textContent = String(err);
       } finally {
-        setBusy(false);
+        if (mask.isConnected) setBusy(false);
       }
     }
 
@@ -535,19 +547,26 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       resultEl.textContent = "AI 正在判断并整理…";
       try {
         if (dirty) await save();
+        if (!mask.isConnected) return;
         const res = await api.aiQuickNote(id);
+        if (!mask.isConnected) {
+          await refreshNote();
+          return;
+        }
         resultEl.textContent = res.messages.length ? res.messages.join("\n") : "已整理";
         const ok = await refreshNote();
         if (!ok) {
-          mask.remove();
+          closeDialog();
           return;
         }
         await loadHistory();
+        if (!mask.isConnected) return;
         toast(res.messages[0] || "一键智能整理完成");
       } catch (err) {
+        if (!mask.isConnected) return;
         resultEl.textContent = String(err);
       } finally {
-        setBusy(false);
+        if (mask.isConnected) setBusy(false);
       }
     }
 
@@ -556,27 +575,33 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       setBusy(true);
       try {
         const res = await api.aiHistoryUndo(historyId);
+        if (!mask.isConnected) {
+          await refreshNote();
+          return;
+        }
         resultEl.classList.remove("hidden");
         resultEl.textContent = res.messages.length ? res.messages.join("\n") : "已撤回";
         const ok = await refreshNote();
         if (!ok) {
-          mask.remove();
+          closeDialog();
           return;
         }
         await loadHistory();
+        if (!mask.isConnected) return;
         toast(res.messages[0] || "已撤回");
       } catch (err) {
+        if (!mask.isConnected) return;
         resultEl.classList.remove("hidden");
         resultEl.textContent = String(err);
       } finally {
-        setBusy(false);
+        if (mask.isConnected) setBusy(false);
       }
     }
 
     mask.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
       if (t === mask || t.dataset.v === "close") {
-        mask.remove();
+        closeDialog();
         return;
       }
       const quick = t.closest("[data-ai-quick]") as HTMLElement | null;
@@ -609,7 +634,6 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       }
     });
     void loadHistory();
-    setTimeout(() => inputEl.focus(), 50);
   }
 
   function openMenu(open: boolean): void {

@@ -1,7 +1,7 @@
 import { api, onEvent } from "./api";
 import { applyAppTheme, NOTE_COLORS } from "./theme";
 import type { CountdownDto, NoteListItem, Settings } from "./types";
-import { $, escapeHtml, formatDateTime, formatRelative, iconSvg, localDateStr, modalConfirm, toast } from "./ui";
+import { $, bindModalDialog, escapeHtml, formatDateTime, formatRelative, iconSvg, localDateStr, modalConfirm, toast } from "./ui";
 import { windowReady } from "./win";
 
 type Tab = "notes" | "schedule" | "calendar" | "countdown";
@@ -368,7 +368,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
       </div>`;
     document.body.appendChild(wrap);
     let picked = color;
-    const close = () => wrap.remove();
+    const close = bindModalDialog(wrap, { initialFocus: ".in-title" });
     wrap.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
       if (t === wrap || t.dataset.v === "cancel") return close();
@@ -398,7 +398,6 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
           .catch((err) => toast(String(err)));
       }
     });
-    setTimeout(() => (wrap.querySelector(".in-title") as HTMLInputElement)?.focus(), 30);
   }
 
   async function createNoteOnDate(date: string): Promise<void> {

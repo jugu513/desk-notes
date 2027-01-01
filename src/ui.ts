@@ -39,6 +39,41 @@ export function toast(message: string, ms = 2200): void {
   toastTimer = window.setTimeout(() => node?.classList.remove("show"), ms);
 }
 
+const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** 自定义模态框通用行为：Esc 关闭、打开时聚焦首个可聚焦元素、关闭后还原焦点并移除监听。 */
+export function bindModalDialog(mask: HTMLElement, opts: { onClose?: () => void; initialFocus?: string } = {}): () => void {
+  const prevFocus = document.activeElement as HTMLElement | null;
+  let closed = false;
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener("keydown", onKey, true);
+    if (mask.isConnected) mask.remove();
+    opts.onClose?.();
+    if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === "function") prevFocus.focus();
+  };
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+  const target =
+    (opts.initialFocus ? (mask.querySelector(opts.initialFocus) as HTMLElement | null) : null) ||
+    (mask.querySelector(FOCUSABLE_SELECTOR) as HTMLElement | null) ||
+    (mask.querySelector(".modal-box") as HTMLElement | null);
+  if (target) {
+    if (!target.matches(FOCUSABLE_SELECTOR) && !target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+    window.setTimeout(() => {
+      if (!closed && mask.isConnected) target.focus();
+    }, 30);
+  }
+  return close;
+}
+
 export function modalConfirm(opts: { title: string; message: string; confirmText?: string; cancelText?: string; danger?: boolean }): Promise<boolean> {
   return new Promise((resolve) => {
     const wrap = document.createElement("div");
@@ -53,10 +88,22 @@ export function modalConfirm(opts: { title: string; message: string; confirmText
         </div>
       </div>`;
     document.body.appendChild(wrap);
+    let resolved = false;
+    let closeDialog: () => void = () => {};
     const done = (v: boolean) => {
-      wrap.remove();
+      if (resolved) return;
+      resolved = true;
+      closeDialog();
       resolve(v);
     };
+    closeDialog = bindModalDialog(wrap, {
+      initialFocus: '[data-v="1"]',
+      onClose: () => {
+        if (resolved) return;
+        resolved = true;
+        resolve(false);
+      },
+    });
     wrap.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
       if (t === wrap) done(false);
@@ -64,7 +111,6 @@ export function modalConfirm(opts: { title: string; message: string; confirmText
       if (v === "0") done(false);
       if (v === "1") done(true);
     });
-    (wrap.querySelector('[data-v="1"]') as HTMLElement)?.focus();
   });
 }
 
@@ -83,10 +129,22 @@ export function modalPrompt(opts: { title: string; value?: string; placeholder?:
       </div>`;
     document.body.appendChild(wrap);
     const input = wrap.querySelector("input") as HTMLInputElement;
+    let resolved = false;
+    let closeDialog: () => void = () => {};
     const done = (v: string | null) => {
-      wrap.remove();
+      if (resolved) return;
+      resolved = true;
+      closeDialog();
       resolve(v);
     };
+    closeDialog = bindModalDialog(wrap, {
+      initialFocus: "input",
+      onClose: () => {
+        if (resolved) return;
+        resolved = true;
+        resolve(null);
+      },
+    });
     wrap.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
       if (t === wrap) done(null);
@@ -96,9 +154,7 @@ export function modalPrompt(opts: { title: string; value?: string; placeholder?:
     });
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") done(input.value);
-      if (e.key === "Escape") done(null);
     });
-    input.focus();
     input.select();
   });
 }

@@ -2,7 +2,7 @@ import { api, onEvent } from "./api";
 import { APP_NAME, APP_VERSION, CHANGELOG, OTHER_WORKS, RELEASES_API, RELEASES_PAGE } from "./config";
 import { applyAppTheme, NOTE_COLORS } from "./theme";
 import type { DataUsage, Settings } from "./types";
-import { $, escapeHtml, formatBytes, iconSvg, modalConfirm, modalPrompt, toast } from "./ui";
+import { $, bindModalDialog, escapeHtml, formatBytes, iconSvg, modalConfirm, modalPrompt, toast } from "./ui";
 import { windowReady } from "./win";
 
 type STab = "general" | "appearance" | "ai" | "data" | "about";
@@ -45,6 +45,27 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
 
   function normalizeAiMode(m: string | undefined): string {
     return m === "fast" || m === "precise" ? m : "standard";
+  }
+
+  function validAiBase(base: string): boolean {
+    if (base.startsWith("https://")) return true;
+    for (const prefix of ["http://localhost", "http://127.0.0.1"]) {
+      if (base.startsWith(prefix)) {
+        const rest = base.slice(prefix.length);
+        if (rest === "" || rest.startsWith(":") || rest.startsWith("/")) return true;
+      }
+    }
+    return false;
+  }
+
+  function validateAi(ai: { base_url: string; model: string; api_key: string }): string | null {
+    const base = ai.base_url.trim().replace(/\/+$/, "");
+    if (base && !validAiBase(base)) {
+      return "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
+    }
+    if (Array.from(ai.model.trim()).length > 60) return "AI 智能增强模型名太长，最多 60 个字符";
+    if (Array.from(ai.api_key.trim()).length > 200) return "AI 智能增强密钥太长";
+    return null;
   }
 
   async function load(): Promise<void> {
@@ -314,10 +335,11 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         </div>
       </div>`;
     document.body.appendChild(wrap);
+    const close = bindModalDialog(wrap, { initialFocus: '[data-v="cancel"]' });
     wrap.addEventListener("click", (e) => {
       const v = (e.target as HTMLElement).closest("[data-v]")?.getAttribute("data-v");
       if (!v) return;
-      wrap.remove();
+      close();
       if (v === "cancel") return;
       void (async () => {
         const deleteData = v === "delete";
@@ -388,18 +410,19 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     }
     const id = t.id;
     if (id === "save-ai") {
-      void save(
-        {
-          ai: {
-            enabled: (document.getElementById("ai-enabled") as HTMLInputElement)?.checked ?? true,
-            mode: normalizeAiMode(aiMode),
-            base_url: (document.getElementById("ai-base") as HTMLInputElement)?.value.trim() || "",
-            model: (document.getElementById("ai-model") as HTMLInputElement)?.value.trim() || "",
-            api_key: (document.getElementById("ai-key") as HTMLInputElement)?.value.trim() || "",
-          },
-        },
-        "AI 智能增强设置已保存",
-      ).then(() => {
+      const ai = {
+        enabled: (document.getElementById("ai-enabled") as HTMLInputElement)?.checked ?? true,
+        mode: normalizeAiMode(aiMode),
+        base_url: (document.getElementById("ai-base") as HTMLInputElement)?.value.trim() || "",
+        model: (document.getElementById("ai-model") as HTMLInputElement)?.value.trim() || "",
+        api_key: (document.getElementById("ai-key") as HTMLInputElement)?.value.trim() || "",
+      };
+      const err = validateAi(ai);
+      if (err) {
+        toast(err);
+        return;
+      }
+      void save({ ai }, "AI 智能增强设置已保存").then(() => {
         if (settings) aiMode = normalizeAiMode(settings.ai?.mode);
       });
       return;

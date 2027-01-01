@@ -110,6 +110,19 @@ fn is_dir_empty(path: &Path) -> bool {
     }
 }
 
+/// AI 智能增强接口地址：只允许 https://，本机调试可用 http://localhost 或 http://127.0.0.1（可带端口/路径）。
+fn valid_ai_base_url(base: &str) -> bool {
+    if base.starts_with("https://") {
+        return true;
+    }
+    for prefix in ["http://localhost", "http://127.0.0.1"] {
+        if let Some(rest) = base.strip_prefix(prefix) {
+            return rest.is_empty() || rest.starts_with(':') || rest.starts_with('/');
+        }
+    }
+    false
+}
+
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 120
@@ -788,10 +801,8 @@ impl Store {
         }
         s.ai.mode = crate::ai::valid_mode(&s.ai.mode);
         s.ai.base_url = s.ai.base_url.trim().trim_end_matches('/').to_string();
-        if !s.ai.base_url.is_empty()
-            && !(s.ai.base_url.starts_with("http://") || s.ai.base_url.starts_with("https://"))
-        {
-            return Err("AI 智能增强接口地址要以 http:// 或 https:// 开头".into());
+        if !s.ai.base_url.is_empty() && !valid_ai_base_url(&s.ai.base_url) {
+            return Err("为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）".into());
         }
         s.ai.model = s.ai.model.trim().to_string();
         if s.ai.model.chars().count() > 60 {
@@ -1492,6 +1503,51 @@ mod tests {
 
         store2.clear_backups().unwrap();
         assert_eq!(store2.backup_files().len(), 0);
+    }
+
+    #[test]
+    fn update_settings_validates_ai_base_and_fields() {
+        let (_dir, mut store) = new_store();
+        let with_ai = |ai: AiSettings| Settings { ai, ..Default::default() };
+        let with_base = |base: &str| {
+            with_ai(AiSettings {
+                base_url: base.into(),
+                model: "m".into(),
+                api_key: "k".into(),
+                ..Default::default()
+            })
+        };
+        for bad in ["http://example.com/v1", "ftp://example.com/v1", "http://localhost.evil.com/v1", "http://127.0.0.1.evil.com/v1"] {
+            let err = store.update_settings(with_base(bad)).unwrap_err();
+            assert!(err.contains("为了安全"), "{bad}: {err}");
+            assert!(err.contains("https://"), "{bad}: {err}");
+            assert!(err.contains("http://localhost"), "{bad}: {err}");
+            assert!(err.contains("http://127.0.0.1"), "{bad}: {err}");
+        }
+        for good in ["https://example.com/v1/", "http://localhost", "http://localhost:8000/v1", "http://127.0.0.1:8000"] {
+            let saved = store.update_settings(with_base(good)).unwrap();
+            assert_eq!(saved.ai.base_url, good.trim_end_matches('/'), "{good}");
+        }
+        // 留空允许，使用内置模型
+        let saved = store.update_settings(with_base("")).unwrap();
+        assert_eq!(saved.ai.base_url, "");
+        // 模型名、密钥长度与模式归一
+        let err = store
+            .update_settings(with_ai(AiSettings { model: "a".repeat(61), ..Default::default() }))
+            .unwrap_err();
+        assert!(err.contains("最多 60 个字符"), "{err}");
+        let err = store
+            .update_settings(with_ai(AiSettings { api_key: "k".repeat(201), ..Default::default() }))
+            .unwrap_err();
+        assert!(err.contains("密钥太长"), "{err}");
+        let saved = store
+            .update_settings(with_ai(AiSettings { mode: "weird".into(), ..Default::default() }))
+            .unwrap();
+        assert_eq!(saved.ai.mode, "standard");
+        let saved = store
+            .update_settings(with_ai(AiSettings { mode: "precise".into(), ..Default::default() }))
+            .unwrap();
+        assert_eq!(saved.ai.mode, "precise");
     }
 
     #[test]

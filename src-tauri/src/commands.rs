@@ -498,26 +498,32 @@ pub async fn ai_organize_note(app: AppHandle, state: State<'_, AppState>, id: St
         return Err("这张便签还是空的".into());
     }
     let todos = mode.as_deref() == Some("todos");
-    let system = if todos {
+    let base = if todos {
         "你是一个中文助手。从用户的便签里提取可以执行的事项，每行一条，用 - [ ] 开头，尽量保留原文用词。没有事项就回复「没有找到待办事项」。输出纯文本，不要解释。"
     } else {
         "你是一个中文助手。把用户的便签整理成 3 到 6 条要点，每条一行，用 1. 2. 3. 编号。保留关键数字和名称，不编造。输出纯文本，不要 Markdown 星号或井号，不要解释。"
     };
-    tauri::async_runtime::spawn_blocking(move || crate::ai::chat(&ai, system, &text))
+    let system = format!("{base}\n{}", ai::DATA_DECL);
+    let user = ai::wrap_data(&text);
+    tauri::async_runtime::spawn_blocking(move || crate::ai::chat(&ai, &system, &user))
         .await
         .map_err(|e| format!("AI 智能增强调用失败: {e}"))?
 }
 
 fn note_system_prompt(content: &str, meta: &NoteMeta) -> String {
+    let decl = ai::DATA_DECL;
     let tags = if meta.tags.is_empty() {
         "无".to_string()
     } else {
-        meta.tags.join("、")
+        ai::wrap_data(&meta.tags.join("、"))
     };
     let remind = meta.remind_at.clone().unwrap_or_else(|| "无".into());
     let text = if content.trim().is_empty() { "（空白）" } else { content };
+    let data = ai::wrap_data(text);
+    let title = ai::wrap_data(&note_title(content));
     format!(
         "你是一个中文便签助手。根据用户指令，只输出对当前便签的操作计划（DSL），每行一个操作，不要解释，不要 Markdown 围栏。\n\
+{decl}。\n\
 可用操作（作用于当前便签）：\n\
 append \"文本\"            追加到便签末尾\n\
 prepend \"文本\"           插入到便签开头\n\
@@ -529,10 +535,11 @@ remind <分钟数|off>        N 分钟后提醒；off 清除\n\
 create \"内容\"            新建一张便签\n\
 delete                   删除当前便签到回收站\n\
 可用颜色：yellow、pink、blue、green、purple、orange、gray。\n\
+当前便签标题：{}\n\
 当前便签颜色：{}；标签：{}；置顶：{}；提醒：{}\n\
-当前便签内容（最多 4000 字）：\n\"\"\"\n{}\n\"\"\"\n\
+当前便签内容（最多 4000 字）：\n{}\n\
 只输出 DSL，每行一个操作，不要输出解释或多余文字。",
-        meta.color, tags, meta.pinned, remind, text
+        title, meta.color, tags, meta.pinned, remind, data
     )
 }
 
@@ -737,21 +744,23 @@ pub async fn ai_quick_note(app: AppHandle, state: State<'_, AppState>, id: Strin
     let text: String = content.chars().take(4000).collect();
     let text_for_call = text.clone();
     let ai_for_call = ai_settings.clone();
-    let (choice, generated) = tauri::async_runtime::spawn_blocking(move || -> Result<(String, String), String> {
+    let (choice, generated, choose_attempts) = tauri::async_runtime::spawn_blocking(move || -> Result<(String, String, u32), String> {
         let options = [("summary", "总结要点"), ("todos", "提取待办"), ("both", "要点+待办")];
-        let question = format!("请判断下面这段便签最适合整理成哪一类结果：\n\"\"\"\n{text_for_call}\n\"\"\"");
-        let (choice, _attempts) = ai::run_choose(&ai_for_call, &question, &options)?;
+        let question = format!("请判断下面这段便签最适合整理成哪一类结果：\n{}", ai::wrap_data(&text_for_call));
+        let (choice, attempts) = ai::run_choose(&ai_for_call, &question, &options)?;
         let system = match choice.as_str() {
             "summary" => QUICK_SUMMARY_SYSTEM,
             "todos" => QUICK_TODOS_SYSTEM,
             _ => QUICK_BOTH_SYSTEM,
         };
-        let out = ai::chat(&ai_for_call, system, &text_for_call)?;
+        let system = format!("{system}\n{}", ai::DATA_DECL);
+        let user = ai::wrap_data(&text_for_call);
+        let out = ai::chat(&ai_for_call, &system, &user)?;
         let cleaned = out.trim().to_string();
         if cleaned.is_empty() {
             return Err("AI 智能增强没有返回内容，请稍后再试".into());
         }
-        Ok((choice, cleaned))
+        Ok((choice, cleaned, attempts))
     })
     .await
     .map_err(|e| format!("AI 智能增强调用失败: {e}"))??;
@@ -789,7 +798,7 @@ pub async fn ai_quick_note(app: AppHandle, state: State<'_, AppState>, id: Strin
             plan: format!("append \"{}\"", dsl_escape(&generated)),
             review: "一键智能整理：严格选项选择后直接生成".into(),
             authorized: true,
-            rounds: 1,
+            rounds: choose_attempts + 1,
             choice: choice.clone(),
             messages: vec![message.clone()],
             undoable: true,
