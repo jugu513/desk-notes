@@ -177,20 +177,20 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     const ai = s.ai || { enabled: true, mode: "standard", base_url: "", model: "", api_key: "" };
     const mode = normalizeAiMode(aiMode);
     const modes: { key: string; name: string; desc: string }[] = [
-      { key: "fast", name: "快速", desc: "一轮完成，直接生成计划，不复核" },
-      { key: "standard", name: "标准", desc: "生成后复核一轮（默认）" },
-      { key: "precise", name: "精准", desc: "多轮复核，直到通过或达到上限" },
+      { key: "fast", name: "快速", desc: "一轮完成，直接生成计划，不做检查" },
+      { key: "standard", name: "标准", desc: "生成后检查一轮（默认）" },
+      { key: "precise", name: "精准", desc: "多轮检查，直到通过或达到上限" },
     ];
     content.innerHTML = `
-      <header class="topbar"><div><h1>AI 智能增强</h1><p class="sub">先出计划，复核授权后再执行，纯文本对话</p></div>
-        <div class="toolbar"><button class="btn btn-primary" id="save-ai">保存 AI 智能增强设置</button></div></header>
+      <header class="topbar"><div><h1>AI 智能增强</h1><p class="sub">先看计划，确认后再执行，只发送文字</p></div>
+        <div class="toolbar"><button class="btn btn-primary" id="save-ai">保存设置</button></div></header>
       <div class="panel">
-        <label class="switch-row"><div><b>启用 AI 智能增强</b><span>关闭后便签菜单里的「AI 智能增强」会提示未开启</span></div>
+        <label class="switch-row"><div><b>启用</b><span>关闭后便签菜单里的「AI 智能增强」会提示未开启</span></div>
           <input type="checkbox" id="ai-enabled" ${ai.enabled ? "checked" : ""} /></label>
       </div>
       <div class="panel">
         <h3>模式</h3>
-        <p class="panel-sub">控制生成计划后的复核次数，越精准调用次数越多。</p>
+        <p class="panel-sub">控制生成计划后的检查次数，精准模式调用次数更多。</p>
         <div class="seg" id="ai-mode-seg">
           ${modes.map((m) => `<button class="seg-btn ${mode === m.key ? "on" : ""}" data-ai-mode="${m.key}">${m.name}</button>`).join("")}
         </div>
@@ -200,13 +200,13 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       </div>
       <div class="panel">
         <h3>接口</h3>
-        <p class="panel-sub">默认用内置免费模型（讯飞星火 <code>lite</code>），和北风、微信读书个人版共用同一套配置，不用填任何东西就能用。想换成自己的模型，把下面三项填上即可（OpenAI 兼容的 <code>/chat/completions</code> 接口）。</p>
+        <p class="panel-sub">默认用内置免费模型（讯飞星火 <code>lite</code>），和北风、微信读书个人版共用同一套配置，不用填写。要换成自己的模型，填下面三项即可（OpenAI 兼容的 <code>/chat/completions</code> 接口）。</p>
         <div class="form-grid">
           <label>接口地址<input type="text" id="ai-base" placeholder="留空用内置：https://spark-api-open.xf-yun.com/v1" value="${escapeHtml(ai.base_url)}" /></label>
           <label>模型<input type="text" id="ai-model" placeholder="留空用内置：lite" value="${escapeHtml(ai.model)}" /></label>
           <label>密钥<input type="password" id="ai-key" placeholder="留空用内置密钥" value="${escapeHtml(ai.api_key)}" /></label>
         </div>
-        <p class="panel-sub">AI 智能增强只做纯文本对话，不读图片。密钥只存在本机 <code>settings.json</code>，备份和导出时不会带上密钥。便签菜单 →「AI 智能增强」会先按你的指令生成操作计划（追加、替换、标签、颜色、置顶、提醒、新建、删除），复核授权后由你确认执行。</p>
+        <p class="panel-sub">只发送文字，不读图片。密钥只存在本机 <code>settings.json</code>，备份和导出时不带密钥。在便签菜单 →「AI 智能增强」里输入要求，先生成操作计划（追加、替换、标签、颜色、置顶、提醒、新建、删除），确认后执行。</p>
       </div>`;
   }
 
@@ -422,7 +422,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         toast(err);
         return;
       }
-      void save({ ai }, "AI 智能增强设置已保存").then(() => {
+      void save({ ai }, "设置已保存").then(() => {
         if (settings) aiMode = normalizeAiMode(settings.ai?.mode);
       });
       return;

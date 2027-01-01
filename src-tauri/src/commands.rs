@@ -550,7 +550,7 @@ pub async fn ai_plan_note(state: State<'_, AppState>, id: String, instruction: S
     }
     let instruction = instruction.trim().to_string();
     if instruction.is_empty() {
-        return Err("请先写一句想让 AI 智能增强做的事".into());
+        return Err("请先输入要做什么".into());
     }
     if instruction.chars().count() > 500 {
         return Err("指令太长了，最多 500 字".into());
@@ -724,7 +724,7 @@ const QUICK_SUMMARY_SYSTEM: &str = "你是一个中文助手。把用户的便�
 const QUICK_TODOS_SYSTEM: &str = "你是一个中文助手。从用户的便签里提取可以执行的事项，每行一条，用 - [ ] 开头，尽量保留原文用词。没有事项就回复「没有找到待办事项」。输出纯文本，不要解释。";
 const QUICK_BOTH_SYSTEM: &str = "你是一个中文助手。先整理 3 到 6 条编号要点（用 1. 2. 3. 编号），再另起一行用「待办」作小标题列出可执行事项（每行用 - [ ] 开头）。保留关键数字和名称，不编造。输出纯文本，不要 Markdown 星号或井号，不要解释。";
 
-/// 一键智能整理：先用严格提示词让 AI 从 3 个选项里选 1 个，再按选择用固定提示词生成内容追加到便签。
+/// 快速整理：先用严格提示词让 AI 从 3 个选项里选 1 个，再按选择用固定提示词生成内容追加到便签。
 #[tauri::command]
 pub async fn ai_quick_note(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<AiApplyResult, String> {
     if locked(&state) {
@@ -739,7 +739,7 @@ pub async fn ai_quick_note(app: AppHandle, state: State<'_, AppState>, id: Strin
         return Err("这张便签还是空的".into());
     }
     if !ai_settings.enabled {
-        return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
+        return Err("AI 智能增强未开启，请先到设置里开启".into());
     }
     let text: String = content.chars().take(4000).collect();
     let text_for_call = text.clone();
@@ -771,7 +771,7 @@ pub async fn ai_quick_note(app: AppHandle, state: State<'_, AppState>, id: Strin
         _ => "要点+待办",
     };
     let (count, unit) = quick_items(&choice, &generated);
-    let message = format!("AI 判定：{label}；已追加 {count} 条{unit}");
+    let message = format!("已按「{label}」追加 {count} 条{unit}");
     let (history_id, messages) = {
         let mut store = lock_store(&state)?;
         let before = store.read_content(&id)?;
@@ -793,10 +793,10 @@ pub async fn ai_quick_note(app: AppHandle, state: State<'_, AppState>, id: Strin
         let entry = AiHistoryEntry {
             id: hid.clone(),
             at: now_history_at(),
-            instruction: "一键智能整理".into(),
+            instruction: "快速整理".into(),
             mode: ai::valid_mode(&ai_settings.mode),
             plan: format!("append \"{}\"", dsl_escape(&generated)),
-            review: "一键智能整理：严格选项选择后直接生成".into(),
+            review: "快速整理：先判断类型，再直接生成".into(),
             authorized: true,
             rounds: choose_attempts + 1,
             choice: choice.clone(),

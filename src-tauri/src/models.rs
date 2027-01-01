@@ -105,7 +105,7 @@ pub struct AiApplyResult {
     pub history_id: String,
 }
 
-/// AI 智能增强的操作留痕：每次执行 / 一键智能整理写一条，可撤回。
+/// AI 智能增强的操作留痕：每次执行 / 快速整理写一条，可撤回。
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct AiHistoryEntry {
     #[serde(default)]

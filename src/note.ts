@@ -362,7 +362,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
     openMenu(false);
     if (!note) return;
     if (settings?.ai && settings.ai.enabled === false) {
-      toast("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+      toast("AI 智能增强未开启，请先到设置里开启");
       return;
     }
     const currentMode = aiModeText(settings?.ai?.mode);
@@ -370,14 +370,14 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
     mask.className = "modal-mask";
     mask.innerHTML = `<div class="modal-box ai-box" role="dialog" aria-modal="true">
       <h3>AI 智能增强</h3>
-      <p class="panel-sub">只把文字发给 AI（纯文本，不读图片）· 当前模式：<b class="ai-mode">${currentMode}</b></p>
+      <p class="panel-sub">只发送文字，不读图片。生成计划后确认才会执行。当前模式：<b class="ai-mode">${currentMode}</b></p>
       <div class="ai-actions">
         <button class="btn btn-sm" data-ai-quick="summary">总结要点</button>
         <button class="btn btn-sm" data-ai-quick="todos">提取待办</button>
-        <button class="btn btn-sm ai-oneclick" title="AI 先严格判断类型，再直接追加整理结果，可撤回">一键智能整理</button>
+        <button class="btn btn-sm ai-oneclick" title="自动判断类型并追加整理结果，可撤回">快速整理</button>
       </div>
       <div class="ai-input-row">
-        <input type="text" class="ai-input" placeholder="告诉 AI 智能增强要对这张便签做什么，例如：提取待办" />
+        <input type="text" class="ai-input" placeholder="输入要求，例如：提取待办" />
         <button class="btn btn-primary ai-generate">生成计划</button>
       </div>
       <div class="ai-plan-wrap hidden">
@@ -419,7 +419,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
 
     function renderHistory(items: AiHistoryEntry[]): void {
       if (!items.length) {
-        historyEl.innerHTML = `<div class="hist-empty">还没有操作记录，执行 AI 计划或一键智能整理后会留痕，可随时撤回。</div>`;
+        historyEl.innerHTML = `<div class="hist-empty">还没有操作记录。</div>`;
         return;
       }
       historyEl.innerHTML = items
@@ -429,9 +429,13 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
           const msg = (it.messages || []).join("；");
           const cmd = it.instruction || it.choice || "（无指令）";
           return `<div class="ai-hist-row" data-hid="${escapeHtml(it.id)}">
-            <div class="hist-main">
-              <b>${escapeHtml(it.at)} · ${escapeHtml(aiModeText(it.mode))}模式 · <span class="ai-hist-state ${stateCls}">${stateText}</span></b>
-              <span>${escapeHtml(shortText(cmd, 24))}${msg ? " · " + escapeHtml(shortText(msg, 30)) : ""}</span>
+            <div class="ai-hist-main">
+              <div class="ai-hist-meta">
+                <span>${escapeHtml(it.at)}</span>
+                <span>${escapeHtml(aiModeText(it.mode))}模式</span>
+                <span class="ai-hist-state ${stateCls}">${stateText}</span>
+              </div>
+              <div class="ai-hist-body">${escapeHtml(shortText(cmd, 24))}${msg ? " · " + escapeHtml(shortText(msg, 30)) : ""}</div>
             </div>
             ${!it.undone && it.undoable ? `<button class="btn btn-sm ai-undo" data-undo="${escapeHtml(it.id)}">撤回</button>` : ""}
           </div>`;
@@ -474,7 +478,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       if (busy) return;
       const instruction = inputEl.value.trim();
       if (!instruction) {
-        toast("先写一句要做什么");
+        toast("请先输入要做什么");
         inputEl.focus();
         return;
       }
@@ -495,7 +499,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
         planInstruction = instruction;
         planEl.textContent = res.plan || "（没有生成可执行的操作）";
         planWrap.classList.remove("hidden");
-        const status = res.authorized ? "已授权" : "待确认";
+        const status = res.authorized ? "检查通过" : "需确认";
         reviewEl.innerHTML = `<div class="ai-review-head"><b class="${res.authorized ? "ok" : "warn"}">${status}</b><span>${escapeHtml(aiModeText(res.mode))}模式 · 共 ${res.rounds} 轮</span></div><div class="ai-review-note">${escapeHtml(res.review || "")}</div>`;
       } catch (err) {
         if (!mask.isConnected) return;
@@ -530,7 +534,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
         }
         await loadHistory();
         if (!mask.isConnected) return;
-        toast("AI 智能增强已执行");
+        toast("已执行");
       } catch (err) {
         if (!mask.isConnected) return;
         resultEl.classList.remove("hidden");
@@ -544,7 +548,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       if (busy) return;
       setBusy(true);
       resultEl.classList.remove("hidden");
-      resultEl.textContent = "AI 正在判断并整理…";
+      resultEl.textContent = "正在整理…";
       try {
         if (dirty) await save();
         if (!mask.isConnected) return;
@@ -561,7 +565,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
         }
         await loadHistory();
         if (!mask.isConnected) return;
-        toast(res.messages[0] || "一键智能整理完成");
+        toast(res.messages[0] || "整理完成");
       } catch (err) {
         if (!mask.isConnected) return;
         resultEl.textContent = String(err);

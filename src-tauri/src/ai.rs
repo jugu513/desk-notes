@@ -71,7 +71,7 @@ pub fn wrap_data(content: &str) -> String {
 /// 纯文本对话：只用 system + user 两段文字，不传图片。
 pub fn chat(ai: &AiSettings, system: &str, user: &str) -> Result<String, String> {
     if !ai.enabled {
-        return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
+        return Err("AI 智能增强未开启，请先到设置里开启".into());
     }
     let base = effective_base(ai);
     let key = effective_key(ai)?;
@@ -100,7 +100,7 @@ pub fn chat(ai: &AiSettings, system: &str, user: &str) -> Result<String, String>
         Ok(r) => r,
         Err(ureq::Error::Status(code, _)) => {
             return Err(match code {
-                401 | 403 => "AI 智能增强密钥无效或没有权限，请到 设置 → AI 智能增强 检查".into(),
+                401 | 403 => "AI 智能增强密钥无效或没有权限，请到设置里检查".into(),
                 404 => "AI 智能增强接口地址不对，找不到 chat/completions".into(),
                 429 => "AI 智能增强请求太频繁，稍后再试".into(),
                 500..=599 => "AI 智能增强服务暂时不可用，稍后再试".into(),
@@ -286,7 +286,7 @@ where
     F: Fn(&str, &str) -> Result<String, String>,
 {
     if !ai.enabled {
-        return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
+        return Err("AI 智能增强未开启，请先到设置里开启".into());
     }
     if options.is_empty() {
         return Err("至少需要 1 个选项".into());
@@ -341,7 +341,7 @@ where
     V: Fn(&str) -> Result<(), String>,
 {
     if !ai.enabled {
-        return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
+        return Err("AI 智能增强未开启，请先到设置里开启".into());
     }
     let mode = valid_mode(&ai.mode);
     let max_gen = plan_gen_max_attempts(&mode);
@@ -553,7 +553,7 @@ mod tests {
         ai.enabled = false;
         let err = chat(&ai, "s", "u").unwrap_err();
         assert!(err.contains("未开启"));
-        assert!(err.contains("设置 → AI 智能增强"));
+        assert!(err.contains("请先到设置里开启"));
         assert!(!err.contains("设置 → AI 打开"));
     }
 
@@ -712,7 +712,7 @@ mod tests {
         ai.enabled = false;
         let err = plan_with(&ai, "s", "u", |_s, _u| Ok("append \"x\"".into())).unwrap_err();
         assert!(err.contains("AI 智能增强未开启"));
-        assert!(err.contains("设置 → AI 智能增强"));
+        assert!(err.contains("请先到设置里开启"));
     }
 
     #[test]

@@ -490,12 +490,12 @@ function mockAiPlan(note: T.NoteDto, instruction: string, modeRaw: unknown): T.A
     dsl = `append "${esc(instruction)}"`;
   }
   if (mode === "fast") {
-    return { mode, plan: dsl, review: "快速模式：直接生成，未做复核", authorized: true, rounds: 1, choice: "" };
+    return { mode, plan: dsl, review: "快速模式：直接生成，未做检查", authorized: true, rounds: 1, choice: "" };
   }
   if (mode === "precise") {
-    return { mode, plan: dsl, review: "复核通过：经过多轮复核，计划满足需求且操作合法完整", authorized: true, rounds: 3, choice: "" };
+    return { mode, plan: dsl, review: "检查通过：经过多轮检查，计划满足需求且操作合法完整", authorized: true, rounds: 3, choice: "" };
   }
-  return { mode, plan: dsl, review: "复核通过：计划满足需求，操作名与参数合法完整", authorized: true, rounds: 2, choice: "" };
+  return { mode, plan: dsl, review: "检查通过：计划满足需求，操作名与参数合法完整", authorized: true, rounds: 2, choice: "" };
 }
 
 interface MockMetaSnapshot {
@@ -708,7 +708,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     }
     case "ai_organize_note": {
       requireUnlocked();
-      if (!s.settings.ai.enabled) throw new Error("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+      if (!s.settings.ai.enabled) throw new Error("AI 智能增强未开启，请先到设置里开启");
       const n = s.notes[args.id];
       if (!n) throw new Error("便签不存在");
       if (!n.content.trim()) throw new Error("这张便签还是空的");
@@ -721,9 +721,9 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     }
     case "ai_plan_note": {
       requireUnlocked();
-      if (!s.settings.ai.enabled) throw new Error("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+      if (!s.settings.ai.enabled) throw new Error("AI 智能增强未开启，请先到设置里开启");
       const instruction = String(args.instruction ?? "").trim();
-      if (!instruction) throw new Error("请先写一句想让 AI 智能增强做的事");
+      if (!instruction) throw new Error("请先输入要做什么");
       if (Array.from(instruction).length > 500) throw new Error("指令太长了，最多 500 字");
       const n = s.notes[args.id];
       if (!n) throw new Error("便签不存在");
@@ -870,7 +870,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     }
     case "ai_quick_note": {
       requireUnlocked();
-      if (!s.settings.ai.enabled) throw new Error("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+      if (!s.settings.ai.enabled) throw new Error("AI 智能增强未开启，请先到设置里开启");
       const n = s.notes[args.id];
       if (!n) throw new Error("便签不存在");
       if (!n.content.trim()) throw new Error("这张便签还是空的");
@@ -919,15 +919,15 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       n.preview = notePreview(next);
       n.word_count = wc(next);
       n.updated_at = nowIso();
-      const msg = `AI 判定：${label}；已追加 ${count} 条${unit}`;
+      const msg = `已按「${label}」追加 ${count} 条${unit}`;
       const historyId = nextHistoryId(s);
       pushAiHistory(s, {
         id: historyId,
         at: localStamp(),
-        instruction: "一键智能整理",
+        instruction: "快速整理",
         mode: s.settings.ai.mode,
         plan: `append "${dslEscape(generated)}"`,
-        review: "一键智能整理：严格选项选择后直接生成",
+        review: "快速整理：先判断类型，再直接生成",
         authorized: true,
         rounds: 2,
         choice,

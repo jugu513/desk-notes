@@ -96,23 +96,32 @@ check(mockTs.includes("为了安全，AI 智能增强接口地址请使用 https
 check(mockTs.includes("notestick-mock-broken-v1"), "mock 损坏数据备份键存在");
 check(mockTs.includes("这条记录已经撤回过了"), "mock 重复撤回报错一致");
 const commandsRs = read("src-tauri/src/commands.rs");
-check(commandsRs.includes("ai_quick_note"), "一键智能整理命令存在");
+check(commandsRs.includes("ai_quick_note"), "快速整理命令存在");
 check(commandsRs.includes("ai_history_undo"), "操作记录撤回命令存在");
 check(commandsRs.includes("这条记录已经撤回过了"), "重复撤回返回错误");
 check(commandsRs.includes("wrap_data") && commandsRs.includes("DATA_DECL"), "提示词用户数据隔离已接入");
-check(commandsRs.includes("choose_attempts + 1"), "一键智能整理轮数含选项尝试次数");
+check(commandsRs.includes("choose_attempts + 1"), "快速整理轮数含选项尝试次数");
 const uiTs = read("src/ui.ts");
 check(uiTs.includes("bindModalDialog") && uiTs.includes("Escape"), "模态弹窗 Esc 关闭 helper 存在");
 check(readme.includes("http://localhost") && readme.includes("https://"), "README 写明 AI 接口地址安全要求");
 check(readme.includes("留痕") && readme.includes("撤回") && readme.includes("操作记录"), "README 写明操作留痕与撤回");
-check(readme.includes("一键智能整理"), "README 写明一键智能整理");
+check(readme.includes("快速整理"), "README 写明快速整理");
+check(readme.includes("检查通过") && readme.includes("需确认"), "README 写明检查通过 / 需确认");
 check(readme.includes("界面预览") && readme.includes("<details>"), "README 有界面预览与折叠 FAQ");
 check(readme.includes("img.shields.io"), "README 有徽章");
 check(read("src-tauri/src/dsl.rs").includes("parse_plan"), "便签 DSL 解析存在");
 for (const f of ["README.md", "README.en.md", "docs/FAQ.md"]) {
   const t = read(f);
   check(!t.includes("AI 整理") && !t.includes("设置 → AI 打开"), `${f} 统一使用 AI 智能增强 文案`);
+  check(!t.includes("一键智能整理"), `${f} 统一使用 快速整理`);
 }
+const noteTs = read("src/note.ts");
+check(noteTs.includes("快速整理") && noteTs.includes("检查通过") && noteTs.includes("需确认"), "前端使用快速整理与检查通过 / 需确认");
+check(noteTs.includes("AI 智能增强未开启，请先到设置里开启"), "前端未开启提示统一");
+check(aiRs.includes("AI 智能增强未开启，请先到设置里开启") && commandsRs.includes("AI 智能增强未开启，请先到设置里开启"), "Rust 未开启提示统一");
+check(mockTs.includes("AI 智能增强未开启，请先到设置里开启") && mockTs.includes("快速整理"), "mock 同步未开启提示与快速整理");
+const css = read("src/styles.css");
+check(css.includes("--font-mono") && css.includes("--radius-sm: 6px") && css.includes("--shadow-modal") && css.includes(":focus-visible"), "共享样式变量与焦点样式存在");
 
 // 桌面端路径
 check(conf.identifier === "com.notestick.app", "identifier 固定");

@@ -1,1 +1,1 @@
-cd528ddd814eaab43d5f1a053f4f116d3b7cd4f28ebce5b6fe805f129147a97d  NoteStick_0.1.0_win64_portable.zip
+cc2bc2ee60acfd2053d9d716caed4d23834e101b91ed722b4dd155d4cd30306b  NoteStick_0.1.0_win64_portable.zip
