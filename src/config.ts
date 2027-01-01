@@ -20,6 +20,7 @@ export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
     version: "0.1.0",
     date: "2027-01-01",
     items: [
+      "修复打包版打开后提示无法访问 localhost 的问题（发布构建启用内嵌前端资源）",
       "便签窗口：无边框、置顶、半透明、7 种颜色、贴边收起",
       "Markdown 编辑与预览（Ctrl+E），自动保存为 .md",
       "快速记录小窗（Ctrl+Alt+Q），Enter 存成新便签",
