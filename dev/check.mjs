@@ -103,6 +103,16 @@ check(commandsRs.includes("wrap_data") && commandsRs.includes("DATA_DECL"), "提
 check(commandsRs.includes("choose_attempts + 1"), "快速整理轮数含选项尝试次数");
 const uiTs = read("src/ui.ts");
 check(uiTs.includes("bindModalDialog") && uiTs.includes("Escape"), "模态弹窗 Esc 关闭 helper 存在");
+check(uiTs.includes("getClientRects") && uiTs.includes("aria-labelledby") && uiTs.includes("data-autofocus"), "模态弹窗焦点陷阱、标题关联与自动聚焦存在");
+check(mockTs.includes("自定义接口地址时必须填写自己的 API 密钥") && mockTs.includes("自定义接口地址时请填写模型名"), "mock 自定义接口缺密钥/模型报错与 Rust 一致");
+check(mockTs.includes("热键不能为空"), "mock 空热键报错与 Rust 一致");
+check(mockTs.includes("TextEncoder"), "mock 数据占用按字节统计");
+check(read("src/note.ts").includes("指令已修改，请重新生成计划"), "AI 修改指令后旧计划作废提示存在");
+check(read("index.html").includes('rel="icon" href="data:,"'), "index.html 内联 favicon 避免 404");
+const managerTs = read("src/manager.ts");
+check(managerTs.includes("aria-label") && managerTs.includes("aria-pressed"), "管理窗口图标按钮带 aria-label / aria-pressed");
+const configTs = read("src/config.ts");
+check(configTs.includes("焦点陷阱") && configTs.includes("串行") && configTs.includes("8 秒超时"), "更新日志包含本次修复摘要");
 check(readme.includes("http://localhost") && readme.includes("https://"), "README 写明 AI 接口地址安全要求");
 check(readme.includes("留痕") && readme.includes("撤回") && readme.includes("操作记录"), "README 写明操作留痕与撤回");
 check(readme.includes("快速整理"), "README 写明快速整理");

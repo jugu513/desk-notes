@@ -87,7 +87,7 @@ Every confirmed AI run and every "快速整理" adds a record to `ai-history.jso
 <details>
 <summary>What are the requirements for a custom AI endpoint?</summary>
 
-Leave the base URL empty to use the built-in free model (iFlytek Spark lite). A custom base URL must use `https://`; for local debugging `http://localhost` or `http://127.0.0.1` is allowed (with optional port and path). A custom base URL also requires your own API key and model name; otherwise saving or sending fails with a clear message and no request is made. Press `Esc` to close the AI 智能增强 dialog; focus moves to the input when it opens and returns afterwards, and in-flight results are ignored if the dialog was closed.
+Leave the base URL empty to use the built-in free model (iFlytek Spark lite). A custom base URL must use `https://`; for local debugging `http://localhost` or `http://127.0.0.1` is allowed (with optional port and path). A custom base URL also requires your own API key and model name; otherwise saving or sending fails with a clear message and no request is made. Press `Esc` to close the AI 智能增强 dialog; focus moves to the input when it opens and returns afterwards, and `Tab` / `Shift+Tab` stay inside the dialog. Editing the instruction after a plan is generated invalidates that plan and disables confirmation until you generate a new one, so the executed plan always matches the recorded instruction. In-flight results are ignored if the dialog was closed.
 </details>
 
 <details>

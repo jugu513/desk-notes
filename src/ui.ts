@@ -41,30 +41,83 @@ export function toast(message: string, ms = 2200): void {
 
 const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-/** 自定义模态框通用行为：Esc 关闭、打开时聚焦首个可聚焦元素、关闭后还原焦点并移除监听。 */
+const dialogStack: HTMLElement[] = [];
+let dialogTitleSeq = 0;
+
+function visibleFocusable(mask: HTMLElement): HTMLElement[] {
+  return $all(FOCUSABLE_SELECTOR, mask).filter((el) => el.getClientRects().length > 0 && !(el as HTMLButtonElement).disabled && el.tabIndex >= 0);
+}
+
+function ensureDialogLabelledBy(mask: HTMLElement): void {
+  for (const dialog of $all('[role="dialog"]', mask)) {
+    if (dialog.hasAttribute("aria-label") || dialog.hasAttribute("aria-labelledby")) continue;
+    const heading = dialog.querySelector("h2, h3") as HTMLElement | null;
+    if (!heading) continue;
+    let id = heading.id;
+    if (!id) {
+      do {
+        id = `modal-title-${++dialogTitleSeq}`;
+      } while (document.getElementById(id));
+      heading.id = id;
+    }
+    dialog.setAttribute("aria-labelledby", id);
+  }
+}
+
+/** 自定义模态框通用行为：Esc 关闭、焦点陷阱、标题关联、打开时聚焦（data-autofocus 优先）、关闭后还原焦点并移除监听。 */
 export function bindModalDialog(mask: HTMLElement, opts: { onClose?: () => void; initialFocus?: string } = {}): () => void {
+  ensureDialogLabelledBy(mask);
   const prevFocus = document.activeElement as HTMLElement | null;
   let closed = false;
   const close = (): void => {
     if (closed) return;
     closed = true;
     document.removeEventListener("keydown", onKey, true);
+    const idx = dialogStack.lastIndexOf(mask);
+    if (idx >= 0) dialogStack.splice(idx, 1);
     if (mask.isConnected) mask.remove();
     opts.onClose?.();
     if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === "function") prevFocus.focus();
   };
   const onKey = (e: KeyboardEvent): void => {
+    if (dialogStack[dialogStack.length - 1] !== mask) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       close();
+      return;
+    }
+    if (e.key !== "Tab") return;
+    const items = visibleFocusable(mask);
+    if (!items.length) {
+      e.preventDefault();
+      const box = mask.querySelector(".modal-box") as HTMLElement | null;
+      if (box) {
+        if (!box.hasAttribute("tabindex")) box.setAttribute("tabindex", "-1");
+        box.focus();
+      }
+      return;
+    }
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement as HTMLElement | null;
+    const idx = active ? items.indexOf(active) : -1;
+    if (e.shiftKey) {
+      if (idx <= 0) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (idx === -1 || idx === items.length - 1) {
+      e.preventDefault();
+      first.focus();
     }
   };
   document.addEventListener("keydown", onKey, true);
-  const target =
-    (opts.initialFocus ? (mask.querySelector(opts.initialFocus) as HTMLElement | null) : null) ||
-    (mask.querySelector(FOCUSABLE_SELECTOR) as HTMLElement | null) ||
-    (mask.querySelector(".modal-box") as HTMLElement | null);
+  dialogStack.push(mask);
+  const pick = (el: HTMLElement | null): HTMLElement | null => (el && el.getClientRects().length > 0 ? el : null);
+  const autoFocus = pick(mask.querySelector("[data-autofocus]") as HTMLElement | null);
+  const initial = pick(opts.initialFocus ? (mask.querySelector(opts.initialFocus) as HTMLElement | null) : null);
+  const target = autoFocus || initial || visibleFocusable(mask)[0] || (mask.querySelector(".modal-box") as HTMLElement | null);
   if (target) {
     if (!target.matches(FOCUSABLE_SELECTOR) && !target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
     window.setTimeout(() => {

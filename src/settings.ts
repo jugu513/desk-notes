@@ -92,17 +92,23 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     render();
   }
 
-  async function save(patch: Partial<Settings>, message?: string): Promise<void> {
-    if (!settings) return;
-    try {
-      const saved = await api.saveSettings({ ...settings, ...patch });
-      settings = saved;
-      applyAppTheme(saved.theme);
-      if (message) toast(message);
-      render();
-    } catch (e) {
-      toast(String(e));
-    }
+  let saveQueue: Promise<void> = Promise.resolve();
+
+  function save(patch: Partial<Settings>, message?: string): Promise<void> {
+    const run = async (): Promise<void> => {
+      if (!settings) return;
+      try {
+        const saved = await api.saveSettings({ ...settings, ...patch });
+        settings = saved;
+        applyAppTheme(saved.theme);
+        if (message) toast(message);
+        render();
+      } catch (e) {
+        toast(String(e));
+      }
+    };
+    saveQueue = saveQueue.then(run, run);
+    return saveQueue;
   }
 
   function render(): void {
@@ -306,18 +312,24 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     const box = document.getElementById("update-result");
     if (!box) return;
     box.textContent = "正在检查…";
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
     try {
-      const res = await fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json" } });
+      const res = await fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json" }, signal: controller.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       const latest = parseVersion(data);
       if (latest && versionNewer(latest, APP_VERSION)) {
-        box.innerHTML = `发现新版本 v${escapeHtml(latest)} <button class="btn btn-sm" data-url="${escapeHtml(String(data.html_url || RELEASES_PAGE))}">去下载</button>`;
+        const htmlUrl = String(data?.html_url || "");
+        const url = htmlUrl.startsWith("https://github.com/jugu513/desk-notes/") ? htmlUrl : RELEASES_PAGE;
+        box.innerHTML = `发现新版本 v${escapeHtml(latest)} <button class="btn btn-sm" data-url="${escapeHtml(url)}">去下载</button>`;
       } else {
         box.textContent = "已经是最新版本。";
       }
     } catch {
       box.textContent = "检查失败，稍后再试。";
+    } finally {
+      window.clearTimeout(timer);
     }
   }
 

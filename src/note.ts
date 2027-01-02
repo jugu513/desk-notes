@@ -410,6 +410,20 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
     let busy = false;
     let applied = false;
 
+    function resetPlan(showHint: boolean): void {
+      plan = null;
+      planInstruction = "";
+      planWrap.classList.add("hidden");
+      confirmBtn.disabled = true;
+      if (showHint) {
+        reviewEl.classList.remove("hidden");
+        reviewEl.innerHTML = `<div class="ai-review-head"><b class="warn">指令已修改，请重新生成计划</b></div>`;
+      } else {
+        reviewEl.classList.add("hidden");
+        reviewEl.textContent = "";
+      }
+    }
+
     const setBusy = (v: boolean): void => {
       busy = v;
       generateBtn.disabled = v;
@@ -483,6 +497,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
         return;
       }
       plan = null;
+      planInstruction = "";
       applied = false;
       resultEl.classList.add("hidden");
       resultEl.textContent = "";
@@ -497,6 +512,10 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
         if (!mask.isConnected) return;
         plan = res;
         planInstruction = instruction;
+        if (inputEl.value.trim() !== planInstruction) {
+          resetPlan(true);
+          return;
+        }
         planEl.textContent = res.plan || "（没有生成可执行的操作）";
         planWrap.classList.remove("hidden");
         const status = res.authorized ? "检查通过" : "需确认";
@@ -504,6 +523,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       } catch (err) {
         if (!mask.isConnected) return;
         plan = null;
+        planInstruction = "";
         planWrap.classList.add("hidden");
         reviewEl.classList.add("hidden");
         resultEl.classList.remove("hidden");
@@ -515,6 +535,11 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
 
     async function apply(): Promise<void> {
       if (busy || !plan || !plan.plan.trim()) return;
+      if (inputEl.value.trim() !== planInstruction) {
+        resetPlan(true);
+        toast("指令已修改，请重新生成计划");
+        return;
+      }
       setBusy(true);
       try {
         if (dirty) await save();
@@ -527,6 +552,7 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
         resultEl.classList.remove("hidden");
         resultEl.textContent = res.messages.length ? res.messages.join("\n") : "已执行";
         applied = true;
+        resetPlan(false);
         const ok = await refreshNote();
         if (!ok) {
           closeDialog();
@@ -630,6 +656,9 @@ export async function mountNote(root: HTMLElement, initialId: string, label: str
       if (t.closest(".ai-confirm")) {
         void apply();
       }
+    });
+    inputEl.addEventListener("input", () => {
+      if (plan || planInstruction) resetPlan(true);
     });
     inputEl.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {

@@ -139,9 +139,9 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
                 </div>
               </div>
               <div class="note-actions">
-                <button class="icon-btn" data-act="toggle-visible" title="${n.visible ? "隐藏" : "显示"}">${iconSvg("eye", 14)}</button>
-                <button class="icon-btn ${n.pinned ? "active" : ""}" data-act="toggle-pin" title="置顶">${iconSvg("pin", 14)}</button>
-                <button class="icon-btn danger" data-act="delete" title="删除">${iconSvg("trash", 14)}</button>
+                <button class="icon-btn" data-act="toggle-visible" title="${n.visible ? "隐藏" : "显示"}" aria-label="${escapeHtml(n.title)}：${n.visible ? "隐藏便签" : "显示便签"}">${iconSvg("eye", 14)}</button>
+                <button class="icon-btn ${n.pinned ? "active" : ""}" data-act="toggle-pin" title="置顶" aria-label="${escapeHtml(n.title)}：置顶" aria-pressed="${n.pinned ? "true" : "false"}">${iconSvg("pin", 14)}</button>
+                <button class="icon-btn danger" data-act="delete" title="删除" aria-label="删除便签 ${escapeHtml(n.title)}">${iconSvg("trash", 14)}</button>
               </div>
             </article>`;
           })
@@ -317,7 +317,7 @@ export async function mountManager(root: HTMLElement, label: string): Promise<vo
               <div class="note-actions">
                 <button class="btn btn-sm" data-act="pin-desktop">${c.on_desktop ? "取消桌面" : "贴到桌面"}</button>
                 <button class="btn btn-sm" data-act="edit-cd">编辑</button>
-                <button class="icon-btn danger" data-act="delete-cd" title="删除">${iconSvg("trash", 14)}</button>
+                <button class="icon-btn danger" data-act="delete-cd" title="删除" aria-label="删除倒计时 ${escapeHtml(c.title)}">${iconSvg("trash", 14)}</button>
               </div>
             </article>`;
           })

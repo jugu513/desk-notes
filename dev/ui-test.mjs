@@ -56,6 +56,12 @@ try {
   await page.goto(`${BASE}/?view=manager`);
   await page.waitForSelector(".note-item");
   check((await page.locator(".note-item strong").first().textContent()) === "欢迎使用便签贴", "管理窗口加载示例便签");
+  const eyeLabel = await page.locator('.note-item [data-act="toggle-visible"]').first().getAttribute("aria-label");
+  check(!!eyeLabel && eyeLabel.includes("欢迎使用便签贴"), "显示/隐藏图标按钮 aria-label 包含便签名称");
+  const pinBtn = page.locator('.note-item [data-act="toggle-pin"]').first();
+  check(!!(await pinBtn.getAttribute("aria-label")) && (await pinBtn.getAttribute("aria-pressed")) === "true", "置顶图标按钮带 aria-label 与 aria-pressed");
+  const delLabel = await page.locator('.note-item [data-act="delete"]').first().getAttribute("aria-label");
+  check(!!delLabel && delLabel.includes("欢迎使用便签贴"), "删除图标按钮 aria-label 包含便签名称");
 
   // 新建便签（mock 关闭弹窗，直接看列表）
   await page.evaluate(() => localStorage.setItem("notestick-mock-no-popup", "1"));
@@ -128,6 +134,14 @@ try {
   await note2.click('.note-menu [data-act="history"]');
   await note2.waitForSelector(".hist-box");
   check((await note2.locator(".hist-row").count()) >= 1, "历史版本弹窗列出旧版本");
+  const histLabel = await note2.locator(".hist-box").getAttribute("aria-labelledby");
+  check(!!histLabel && (await note2.evaluate((id) => document.getElementById(id)?.textContent, histLabel)) === "历史版本", "历史版本弹窗 aria-labelledby 关联标题");
+  await note2.click(".hist-row button");
+  await note2.waitForFunction(() => document.querySelectorAll(".modal-mask").length === 2);
+  check((await note2.locator(".modal-mask").count()) === 2, "历史版本恢复弹出嵌套确认框");
+  await note2.keyboard.press("Escape");
+  await note2.waitForTimeout(120);
+  check((await note2.locator(".hist-box").count()) === 1 && (await note2.locator(".modal-mask").count()) === 1, "Esc 只关闭最上层确认框，历史版本弹窗保留");
   await note2.click('.hist-box [data-v="close"]');
 
   await note2.click('[data-act="menu"]');
@@ -137,6 +151,8 @@ try {
   await note2.waitForSelector(".ai-box");
   check((await note2.locator(".ai-box h3").textContent()) === "AI 智能增强", "AI 智能增强弹窗标题");
   check((await note2.locator('.ai-box[role="dialog"][aria-modal="true"]').count()) === 1, "AI 智能增强弹窗带对话框语义");
+  const aiLabel = await note2.locator(".ai-box").getAttribute("aria-labelledby");
+  check(!!aiLabel && (await note2.evaluate((id) => document.getElementById(id)?.textContent, aiLabel)) === "AI 智能增强", "AI 智能增强弹窗 aria-labelledby 关联标题");
   check(((await note2.locator(".ai-box .panel-sub").textContent()) || "").includes("只发送文字，不读图片"), "AI 智能增强弹窗说明简短平实");
   check((await note2.locator(".ai-input").getAttribute("placeholder")) === "输入要求，例如：提取待办", "AI 智能增强输入框占位符");
   check((await note2.locator(".ai-oneclick").textContent()) === "快速整理", "快速整理按钮文案");
@@ -144,6 +160,15 @@ try {
   check(((await note2.locator(".ai-history .hist-empty").textContent()) || "") === "还没有操作记录。", "操作记录为空提示");
   await note2.waitForTimeout(100);
   check(await note2.evaluate(() => document.activeElement?.classList.contains("ai-input")), "AI 智能增强弹窗打开聚焦输入框");
+  let trapped = true;
+  for (let i = 0; i < 12; i++) {
+    await note2.keyboard.press(i % 4 === 3 ? "Shift+Tab" : "Tab");
+    if (!(await note2.evaluate(() => !!document.activeElement?.closest(".ai-box")))) trapped = false;
+  }
+  check(trapped, "Tab / Shift+Tab 焦点限制在弹窗内循环");
+  await note2.evaluate(() => document.activeElement && document.activeElement.blur());
+  await note2.keyboard.press("Tab");
+  check(await note2.evaluate(() => !!document.activeElement?.closest(".ai-box")), "焦点逃逸到 body 后 Tab 回到弹窗内");
   await note2.keyboard.press("Escape");
   await note2.waitForTimeout(120);
   check((await note2.locator(".ai-box").count()) === 0, "AI 智能增强弹窗按 Esc 关闭");
@@ -162,6 +187,8 @@ try {
   await note2.click(".ai-confirm");
   await note2.waitForSelector(".ai-result:not(.hidden)");
   await note2.waitForTimeout(350);
+  check((await note2.locator(".ai-plan-wrap").getAttribute("class")).includes("hidden"), "执行成功后隐藏计划区");
+  check(await note2.locator(".ai-confirm").isDisabled(), "执行成功后确认按钮保持禁用");
   const appended = await note2.inputValue(".editor");
   check(appended.includes("- [ ]"), "AI 智能增强确认执行后编辑器包含待办");
   await note2.waitForSelector(".ai-hist-row");
@@ -185,6 +212,23 @@ try {
   await note2.click(".ai-hist-row .ai-undo");
   await note2.waitForTimeout(400);
   check((await note2.inputValue(".editor")) === beforeAi, "快速整理可撤回");
+
+  await note2.fill(".ai-input", "提取待办");
+  await note2.click(".ai-generate");
+  await note2.waitForSelector(".ai-plan-wrap:not(.hidden)");
+  check(await note2.locator(".ai-confirm").isEnabled(), "生成计划后可确认执行");
+  const beforeStale = await note2.inputValue(".editor");
+  await note2.fill(".ai-input", "把文件整理到 文档 文件夹");
+  await note2.waitForTimeout(120);
+  check((await note2.locator(".ai-plan-wrap").getAttribute("class")).includes("hidden"), "修改指令后旧计划隐藏");
+  check(await note2.locator(".ai-confirm").isDisabled(), "修改指令后确认执行禁用");
+  check(((await note2.locator(".ai-review").textContent()) || "").includes("指令已修改，请重新生成计划"), "修改指令后提示重新生成计划");
+  await note2.evaluate(() => document.querySelector(".ai-confirm")?.click());
+  await note2.waitForTimeout(300);
+  check((await note2.inputValue(".editor")) === beforeStale, "旧计划不会被执行");
+  await note2.click('[data-ai-quick="summary"]');
+  await note2.waitForSelector(".ai-plan-wrap:not(.hidden)");
+  check(await note2.locator(".ai-confirm").isEnabled(), "快捷指令按钮仍可直接生成可确认计划");
   await note2.click('.ai-box [data-v="close"]');
   await note2.waitForTimeout(100);
   await note2.close();
@@ -254,6 +298,12 @@ try {
   attach(settings, "settings");
   await settings.goto(`${BASE}/?view=settings`);
   await settings.waitForSelector(".panel");
+  await settings.fill("#hk-new", "");
+  await settings.click("#save-hotkeys");
+  await settings.waitForTimeout(200);
+  check(((await settings.locator("#app-toast").textContent()) || "").includes("热键不能为空"), "设置页空热键报错");
+  const hotkeyAfterEmpty = await settings.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).settings.hotkey_new);
+  check(hotkeyAfterEmpty === "Ctrl+Alt+N", "空热键未写入设置");
   await settings.click('.nav-item[data-tab="appearance"]');
   await settings.waitForSelector("#theme-seg");
   await settings.click('[data-theme="dark"]');
@@ -313,6 +363,27 @@ try {
   await settings.waitForTimeout(250);
   const aiStandard = await settings.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).settings.ai);
   check(aiStandard.mode === "standard" && aiStandard.base_url === "", "AI 智能增强模式切回标准并清空接口地址");
+
+  await settings.fill("#ai-base", "https://example.com/v1");
+  await settings.fill("#ai-model", "my-model");
+  await settings.fill("#ai-key", "");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(200);
+  check(((await settings.locator("#app-toast").textContent()) || "").includes("必须填写自己的 API 密钥"), "mock 自定义接口缺密钥报错");
+  let aiMissing = await settings.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).settings.ai);
+  check(aiMissing.base_url === "", "缺密钥时自定义接口未写入设置");
+  await settings.fill("#ai-key", "sk-test");
+  await settings.fill("#ai-model", "");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(200);
+  check(((await settings.locator("#app-toast").textContent()) || "").includes("请填写模型名"), "mock 自定义接口缺模型报错");
+  aiMissing = await settings.evaluate(() => JSON.parse(localStorage.getItem("notestick-mock-v1")).settings.ai);
+  check(aiMissing.base_url === "" && aiMissing.model === "", "缺模型时自定义接口未写入设置");
+  await settings.fill("#ai-base", "");
+  await settings.fill("#ai-model", "");
+  await settings.fill("#ai-key", "");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(200);
 
   await settings.click('.nav-item[data-tab="about"]');
   await settings.waitForSelector(".qr-row img");

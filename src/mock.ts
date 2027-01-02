@@ -5,6 +5,24 @@ const BROKEN_KEY = "notestick-mock-broken-v1";
 const PW_KEY = "notestick-mock-pw";
 const NOTE_COLORS = ["yellow", "pink", "blue", "green", "purple", "orange", "gray"];
 const AI_BASE_ERROR = "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
+const AI_BUILTIN_BASE = "https://spark-api-open.xf-yun.com/v1";
+const AI_KEY_ERROR = "自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型";
+const AI_MODEL_ERROR = "自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型";
+
+function byteLen(s: string): number {
+  return new TextEncoder().encode(s).length;
+}
+
+function sanitizeStem(name: string): string {
+  let s = Array.from(name.trim())
+    .filter((c) => !/[<>:"/\\|?*]/.test(c) && !/[\u0000-\u001f\u007f-\u009f]/.test(c))
+    .join("")
+    .trim()
+    .replace(/^\.+|\.+$/g, "")
+    .trim();
+  if (Array.from(s).length > 60) s = Array.from(s).slice(0, 60).join("");
+  return s || "未命名";
+}
 
 interface MockState {
   notes: Record<string, T.NoteDto>;
@@ -849,7 +867,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       pushAiHistory(s, {
         id: historyId,
         at: localStamp(),
-        instruction: String(args.instruction ?? "").trim().slice(0, 500),
+        instruction: Array.from(String(args.instruction ?? "").trim()).slice(0, 500).join(""),
         mode: planObj.mode || s.settings.ai.mode,
         plan: planText,
         review: planObj.review || "",
@@ -1118,7 +1136,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       requireUnlocked();
       const old = s.notes[args.id];
       if (!old) throw new Error("便签不存在");
-      const base = String(args.newName || "未命名").trim().replace(/[<>:"/\\|?*]/g, "") || "未命名";
+      const base = sanitizeStem(String(args.newName || "未命名"));
       let id = base;
       let i = 2;
       while (id !== old.id && s.notes[id]) id = `${base}-${i++}`;
@@ -1153,6 +1171,16 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       next.default_color = NOTE_COLORS.includes(next.default_color) ? next.default_color : "yellow";
       next.default_opacity = Math.min(1, Math.max(0.3, Number(next.default_opacity) || old.default_opacity));
       next.default_font_size = Math.min(40, Math.max(10, Number(next.default_font_size) || old.default_font_size));
+      const size = Array.isArray(next.default_size) ? next.default_size : old.default_size;
+      next.default_size = [
+        Math.min(1200, Math.max(180, Number(size[0]) || old.default_size[0])),
+        Math.min(1200, Math.max(140, Number(size[1]) || old.default_size[1])),
+      ];
+      next.backup_keep = Math.min(100, Math.max(1, Number(next.backup_keep) || old.backup_keep));
+      for (const key of ["hotkey_new", "hotkey_quick", "hotkey_toggle_all", "hotkey_manager"] as const) {
+        next[key] = String(next[key] ?? "").trim();
+        if (!next[key]) throw new Error("热键不能为空");
+      }
       next.ai = {
         enabled: typeof next.ai.enabled === "boolean" ? next.ai.enabled : old.ai.enabled,
         mode: aiValidMode(next.ai.mode),
@@ -1168,6 +1196,10 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       }
       if (Array.from(next.ai.api_key).length > 200) {
         throw new Error("AI 智能增强密钥太长");
+      }
+      if (next.ai.base_url && next.ai.base_url !== AI_BUILTIN_BASE) {
+        if (!next.ai.api_key) throw new Error(AI_KEY_ERROR);
+        if (!next.ai.model) throw new Error(AI_MODEL_ERROR);
       }
       s.settings = next;
       save(s);
@@ -1260,13 +1292,13 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       return s.images[args.path] || "";
     case "data_usage": {
       const raw = JSON.stringify(s);
-      const notesBytes = Object.values(s.notes).reduce((a, n) => a + n.content.length, 0);
+      const notesBytes = Object.values(s.notes).reduce((a, n) => a + byteLen(n.content), 0);
       const backupsBytes = Math.max(0, (s.settings.last_backup ? 1 : 0) * 1024);
       return {
         paths: mockPaths(),
-        data_bytes: raw.length,
+        data_bytes: byteLen(raw),
         notes_bytes: notesBytes,
-        images_bytes: JSON.stringify(s.images).length,
+        images_bytes: byteLen(JSON.stringify(s.images)),
         backups_bytes: backupsBytes,
         backup_count: s.settings.last_backup ? 1 : 0,
         webview_bytes: 0,
